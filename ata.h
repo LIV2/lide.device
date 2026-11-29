@@ -23,9 +23,6 @@
 #define IDE_CSMASK 0x0000
 #define NEXT_REG   0x4
 
-#define TF_IRQ_PRI        20  // Same INT2 server priority as ehide
-#define TF_IRQ_POLL_LOOPS 100 // Status polls before sleeping on the interrupt
-
 #elif defined(SIMPLE_IDE)
 
 #define BOARD_BASE 0xEF0000
@@ -137,20 +134,5 @@ void ata_read_unaligned_long(void *source asm("a0"), void *destination asm("a1")
 void ata_write_unaligned_long(void *source asm("a0"), void *destination asm("a1"));
 void ata_read_unaligned_word(void *source asm("a0"), void *destination asm("a1"));
 void ata_write_unaligned_word(void *source asm("a0"), void *destination asm("a1"));
-
-/**
- * ata_irq_enable
- *
- * Enable/Disable drive interrupts
- *
- * @param unit Pointer to an IDEUnit struct
- * @param enable Enable IRQs
- */
-static inline void ata_irq_enable (struct IDEUnit *unit, bool enable) {
-#ifdef TF_IDE
-    if (unit->itask->irqInstalled)
-        *unit->drive.alt_status = (enable) ? 0 : nIEN;
-#endif
-}
 
 #endif

@@ -21,8 +21,6 @@
 struct TFController {
     volatile UBYTE *ide;
     volatile UBYTE *board;
-    volatile UBYTE *intchg;
-    volatile UBYTE *intena;
     UBYTE caps;
     UBYTE savedTiming;
     UBYTE timing[2];

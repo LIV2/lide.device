@@ -109,95 +109,8 @@ static bool ata_wait_drq(struct IDEUnit *unit, ULONG tries, bool fast) {
     return false;
 }
 
-#ifdef TF_IDE
-/**
- * ata_tf_wait_status_irq
- *
- * Wait for data or command completion, sleeping on the drive interrupt
- *
- * Status is checked through the alternate status register, which does not clear INTRQ.
- * The interrupt signal is only ever cleared by Wait(), so an interrupt that arrives
- * before the check, or one left over from an earlier poll, only causes one more check.
- *
- * @param unit Pointer to an IDEUnit struct
- * @param data True for DRQ set, false for DRQ clear at command completion
- * @returns True on the expected status, false on error or timeout
-*/
-static bool ata_tf_wait_status_irq(struct IDEUnit *unit, bool data) {
-    struct ExecBase *SysBase    = unit->SysBase;
-    struct IOTask *itask        = unit->itask;
-    struct timerequest *tr      = itask->tr;
-    ULONG timerSig              = 1UL << tr->tr_node.io_Message.mn_ReplyPort->mp_SigBit;
-    bool timedOut               = false;
-    bool result                 = false;
-    UBYTE status;
-
-    ata_status_reg_delay(unit);
-
-    // Drives with a buffer often have the next block ready straight away
-    for (int i=0; i<TF_IRQ_POLL_LOOPS; i++) {
-        status = *unit->drive.alt_status;
-        if ((status & ata_flag_busy) == 0) {
-            if (status & (ata_flag_error | ata_flag_df)) return false;
-            if (!!(status & ata_flag_drq) == data) return true;
-        }
-    }
-
-    tr->tr_node.io_Command = TR_ADDREQUEST;
-    tr->tr_time.tv_sec     = ATA_DRQ_WAIT_S;
-    tr->tr_time.tv_micro   = 0;
-    SendIO((struct IORequest *)tr);
-
-    for (;;) {
-        status = *unit->drive.alt_status;
-        if ((status & ata_flag_busy) == 0) {
-            if (status & (ata_flag_error | ata_flag_df)) break;
-            if (!!(status & ata_flag_drq) == data) {
-                result = true;
-                break;
-            }
-        }
-
-        if (timedOut) {
-            Trace("wait_status_irq timeout\n");
-            break;
-        }
-
-        if (Wait(itask->irqSigMask | timerSig) & timerSig) {
-            timedOut = (CheckIO((struct IORequest *)tr) != NULL);
-        }
-    }
-
-    if (!CheckIO((struct IORequest *)tr)) AbortIO((struct IORequest *)tr);
-    WaitIO((struct IORequest *)tr);
-    SetSignal(0,timerSig);
-
-    return result;
-}
-#endif
-
-/**
- * ata_wait_data
- *
- * Wait until the drive is ready to transfer the next DRQ block
- *
- * @param unit Pointer to an IDEUnit struct
- * @param irq True if the drive raises INTRQ for this block: every PIO in block, and
- *            every PIO out block except the first
- * @returns True if DRQ was set, false on error or timeout
-*/
-static inline bool ata_wait_data(struct IDEUnit *unit, bool irq) {
-#ifdef TF_IDE
-    if (irq && unit->itask->irqInstalled) return ata_tf_wait_status_irq(unit,true);
-#endif
-    return ata_wait_drq(unit,ATA_DRQ_WAIT_COUNT,true);
-}
-
 /* A command is complete only after both BSY and DRQ have cleared. */
-static bool ata_wait_complete(struct IDEUnit *unit, bool irq) {
-#ifdef TF_IDE
-    if (irq && unit->itask->irqInstalled) return ata_tf_wait_status_irq(unit,false);
-#endif
+static bool ata_wait_complete(struct IDEUnit *unit) {
     ata_status_reg_delay(unit);
     for (ULONG i=0; i<ATA_BSY_WAIT_COUNT; i++) {
         for (int j=0; j<100; j++) {
@@ -310,8 +223,6 @@ bool ata_identify(struct IDEUnit *unit, UWORD *buffer)
     ata_select(unit,drvSel,false);
 
     if (!ata_wait_not_busy(unit,ATA_BSY_WAIT_COUNT)) return false;
-
-    ata_irq_enable(unit,false);
 
     *unit->drive.sectorCount    = 0;
     *unit->drive.lbaLow         = 0;
@@ -573,8 +484,6 @@ BYTE ata_set_multiple(struct IDEUnit *unit, BYTE multiple) {
 
     ata_select(unit,drvSel,true);
 
-    ata_irq_enable(unit,false);
-
     if (!ata_wait_ready(unit,ATA_RDY_WAIT_COUNT))
             return HFERR_SelTimeout;
 
@@ -682,7 +591,7 @@ static BYTE ata_read(void *buffer, uint64_t lba, ULONG count, ULONG *actual, str
         ULONG txn_bytes = txn_count << 9;
 
         while (txn_count) {
-            if (!ata_wait_data(unit,true)) {
+            if (!ata_wait_drq(unit,ATA_DRQ_WAIT_COUNT,true)) {
                 ata_save_error(unit);
                 return IOERR_UNITBUSY;
             }
@@ -702,7 +611,7 @@ static BYTE ata_read(void *buffer, uint64_t lba, ULONG count, ULONG *actual, str
             } while (--block);
         }
 
-        if (!ata_wait_complete(unit,false)) {
+        if (!ata_wait_complete(unit)) {
             ata_save_error(unit);
             return TDERR_NotSpecified;
         }
@@ -784,14 +693,12 @@ static BYTE ata_write(void *buffer, uint64_t lba, ULONG count, ULONG *actual, st
         lba += txn_count;
 
         ULONG txn_bytes = txn_count * 512;
-        bool firstBlock = true; // The drive does not interrupt for the first PIO out block
 
         while (txn_count) {
-            if (!ata_wait_data(unit,!firstBlock)) {
+            if (!ata_wait_drq(unit,ATA_DRQ_WAIT_COUNT,true)) {
                 ata_save_error(unit);
                 return IOERR_UNITBUSY;
             }
-            firstBlock = false;
 
             /* Transfer up to (multiple_count) sectors before polling DRQ again */
             ULONG block = (txn_count < multipleCount) ? txn_count : multipleCount;
@@ -802,7 +709,7 @@ static BYTE ata_write(void *buffer, uint64_t lba, ULONG count, ULONG *actual, st
             } while (--block);
         }
 
-        if (!ata_wait_complete(unit,true)) {
+        if (!ata_wait_complete(unit)) {
             ata_save_error(unit);
             return TDERR_NotSpecified;
         }
@@ -829,13 +736,11 @@ static BYTE ata_write(void *buffer, uint64_t lba, ULONG count, ULONG *actual, st
 BYTE ata_readwrite(void *buffer, uint64_t lba, ULONG count, ULONG *actual, struct IDEUnit *unit, enum xfer_dir dir) {
     BYTE error;
     *actual = 0;
-    ata_irq_enable(unit,true);
     if (dir == READ) {
         error = ata_read(buffer,lba,count,actual,unit);
     } else {
         error = ata_write(buffer,lba,count,actual,unit);
     }
-    ata_irq_enable(unit,false);
 
     return error;
 }
@@ -1016,8 +921,6 @@ BYTE ata_set_pio(struct IDEUnit *unit, UBYTE pio) {
     UBYTE drvSel = (unit->flags.primary) ? 0xE0 : 0xF0;
     ata_select(unit,drvSel,true);
 
-    ata_irq_enable(unit,false);
-
     if ((error = write_taskfile_lba(unit,ATA_CMD_SET_FEATURES,0,pio,0x03)) != 0)
         return error;
 
@@ -1123,8 +1026,6 @@ BYTE scsi_ata_passthrough(struct IDEUnit *unit, struct SCSICmd *cmd) {
         return HFERR_SelTimeout;
     }
 
-    ata_irq_enable(unit,false);
-
 #ifdef TF_IDE
     if (cdb->command == ATA_CMD_SET_FEATURES && cdb->features == 3) {
         /* A raw transfer-mode change invalidates the negotiated host timing. */
@@ -1153,7 +1054,7 @@ BYTE scsi_ata_passthrough(struct IDEUnit *unit, struct SCSICmd *cmd) {
         }
     }
 
-    if (!ata_wait_complete(unit,false)) {
+    if (!ata_wait_complete(unit)) {
         ata_save_error(unit);
         return HFERR_BadStatus;
     }

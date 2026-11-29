@@ -30,10 +30,10 @@ bool tf_ide_init(struct Library *ExpansionBase, struct TFController *tf) {
         tf->ide = (volatile UBYTE *)BOARD_BASE;
     }
 
-    tf->intchg = tf->ide + 0x9000;
-    tf->intena = tf->ide + 0xa000;
+    /* lide polls the drive, so keep both the drive and board IDE interrupts masked. */
+    volatile UBYTE *intena = tf->ide + 0xa000;
     tf->ide[CHANNEL_1 + ata_reg_altStatus] = nIEN;
-    *tf->intena &= ~0x80;
+    *intena &= ~0x80;
     tf->timing[0] = tf->timing[1] = 0xff;
     if (tf->caps) {
         tf->savedTiming = tf->board[TF4060_TIMING];
@@ -110,12 +110,9 @@ bool tf_read_block(struct IDEUnit *unit, void *buffer, ULONG sectors) {
         return false;
     }
 
-    UBYTE enabled = *tf->intena & 0x80;
-    *tf->intena &= ~0x80;
     for (ULONG i=0; i<sectors; i++) tf_read_sector(tf,address + (i << 9));
     length = bytes;
     CachePostDMA(buffer,&length,0);
-    if (enabled) *tf->intena |= 0x80;
     return true;
 }
 #endif

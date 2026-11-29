@@ -44,9 +44,7 @@ typedef uintptr_t ULONG;
 #define ata_flag_df 32
 #define ata_flag_drq 8
 #define ata_flag_error 1
-#define TF_IRQ_POLL_LOOPS 100
 #define ATA_DRQ_WAIT_LOOP_US 1000
-#define ATA_DRQ_WAIT_S 5
 #define ATA_DRQ_WAIT_COUNT 3
 #define ATA_BSY_WAIT_COUNT 3
 #define ATA_BSY_WAIT_LOOP_US 1000
@@ -75,17 +73,10 @@ typedef uintptr_t ULONG;
 #define HFERR_SelTimeout 44
 #define HFERR_BadStatus 45
 #define TDERR_NotSpecified 20
-#define TR_ADDREQUEST 9
 struct ExecBase { int unused; };
-struct MsgPort { UBYTE mp_SigBit; };
-struct Message { struct MsgPort *mn_ReplyPort; };
-struct IORequest { struct Message io_Message; int io_Command; };
-struct timerequest {
-    struct IORequest tr_node;
-    struct { ULONG tv_sec, tv_micro; } tr_time;
-};
+struct timerequest { int unused; };
 struct TFController { UBYTE timing[2], maxTiming[2], caps; };
-struct IOTask { struct timerequest *tr; bool irqInstalled; ULONG irqSigMask; struct TFController tf; };
+struct IOTask { struct timerequest *tr; struct TFController tf; };
 typedef void (*ata_xfer_func)(void *, void *);
 struct IDEUnit {
     struct ExecBase *SysBase;
@@ -125,12 +116,6 @@ static UBYTE read_status(void) {
 static void ata_status_reg_delay(struct IDEUnit *u) { (void)u; }
 static void atapi_status_reg_delay(void) {}
 static void sleep_us(struct timerequest *t, ULONG us) { (void)t; (void)us; }
-static void SendIO(struct IORequest *r) { (void)r; }
-static struct IORequest *CheckIO(struct IORequest *r) { return r; }
-static void AbortIO(struct IORequest *r) { (void)r; }
-static void WaitIO(struct IORequest *r) { (void)r; }
-static ULONG Wait(ULONG mask) { return mask & 1; }
-static ULONG SetSignal(ULONG v, ULONG m) { (void)v; (void)m; return 0; }
 static bool ata_select(struct IDEUnit *u, UBYTE s, bool w) {
     (void)u; (void)s; (void)w; return false;
 }
@@ -141,7 +126,6 @@ static void ata_save_error(struct IDEUnit *u) { (void)u; }
 static bool ata_check_error(struct IDEUnit *u) {
     (void)u; return status & (ata_flag_error | ata_flag_df);
 }
-static void ata_irq_enable(struct IDEUnit *u, bool e) { (void)u; (void)e; }
 static void transfer_sector(void *, void *);
 static bool tf_read_block(struct IDEUnit *u, void *p, ULONG n) {
     (void)u; (void)p;
@@ -176,9 +160,8 @@ static void reset(void) {
     use_mover=false; mover_calls=restores=applies=0; taskfile_error=0;
 }
 int main(void) {
-    struct MsgPort port={.mp_SigBit=0};
-    struct timerequest timer={.tr_node.io_Message.mn_ReplyPort=&port};
-    struct IOTask task={.tr=&timer, .irqSigMask=2};
+    struct timerequest timer={0};
+    struct IOTask task={.tr=&timer};
     UWORD mmio[256], buffer[257*256];
     struct IDEUnit unit={.itask=&task, .drive.data=mmio,
         .flags.primary=true, .multipleCount=1, .blockSize=512, .xferMethod=word_move,
@@ -191,9 +174,6 @@ int main(void) {
         reset(); status=states[i];
         assert(ata_wait_drq(&unit,1,false) == (states[i]==8));
         assert(atapi_wait_drq(&unit,1) == (states[i]==8));
-#ifdef TF_IDE
-        assert(ata_tf_wait_status_irq(&unit,true) == (states[i]==8));
-#endif
     }
     reset(); status=0x89; transition_read=3; transition_status=8;
     assert(ata_wait_drq(&unit,1,false) && reads==3);
@@ -219,21 +199,18 @@ int main(void) {
 
     /* Complete every command before counting a successful write. */
     const UBYTE endings[]={0,0x80,1,0x20,8};
-    for (unsigned irq=0;irq<2;irq++) {
-        task.irqInstalled=irq;
-        for (unsigned i=0;i<sizeof(endings);i++) {
-            reset(); final_status=endings[i]; fail_command=1;
-            ULONG actual=999;
-            BYTE error=ata_readwrite(buffer,0,1,&actual,&unit,WRITE);
-            assert((error==0)==(endings[i]==0));
-            assert(actual==(endings[i]==0?512:0));
-            assert(data_count==1);
-        }
-        reset(); final_status=1; fail_command=2;
+    for (unsigned i=0;i<sizeof(endings);i++) {
+        reset(); final_status=endings[i]; fail_command=1;
         ULONG actual=999;
-        assert(ata_readwrite(buffer,0,257,&actual,&unit,WRITE)!=0);
-        assert(actual==256*512 && command_count==2);
+        BYTE error=ata_readwrite(buffer,0,1,&actual,&unit,WRITE);
+        assert((error==0)==(endings[i]==0));
+        assert(actual==(endings[i]==0?512:0));
+        assert(data_count==1);
     }
+    reset(); final_status=1; fail_command=2;
+    ULONG actual=999;
+    assert(ata_readwrite(buffer,0,257,&actual,&unit,WRITE)!=0);
+    assert(actual==256*512 && command_count==2);
     puts("PASS: final write BSY/ERR/DF/DRQ and partial command byte counts");
 
     /* Ordinary vs multiple, LBA28 vs LBA48, read vs write. */
@@ -251,7 +228,6 @@ int main(void) {
 #ifdef TF_IDE
     reset(); use_mover=true; task.tf.caps=1; unit.xferMethod=tf_block_move;
     unit.flags.xferMultiple=true; unit.multipleCount=8;
-    ULONG actual;
     assert(ata_readwrite(buffer,0,17,&actual,&unit,READ)==0);
     assert(actual==17*512 && data_count==17 && mover_calls==3);
     assert(mover_blocks[0]==8 && mover_blocks[1]==8 && mover_blocks[2]==1);
@@ -275,14 +251,12 @@ int main(void) {
 }
 '''
 
-names = ["ata_wait_drq", "ata_tf_wait_status_irq", "ata_wait_data",
-         "ata_wait_complete", "ata_read", "ata_write", "ata_readwrite",
+names = ["ata_wait_drq", "ata_wait_complete", "ata_read", "ata_write", "ata_readwrite",
          "ata_set_pio", "scsi_ata_passthrough"]
 with tempfile.TemporaryDirectory(prefix="lide-ata-") as directory:
     path = Path(directory)
     for tf in (False, True):
-        selected = [n for n in names if tf or n != "ata_tf_wait_status_irq"]
-        source = preamble + "\n".join(function("ata.c", n) for n in selected)
+        source = preamble + "\n".join(function("ata.c", n) for n in names)
         source += function("atapi.c", "atapi_wait_drq") + tests
         (path / "test.c").write_text(source)
         command = [os.environ.get("HOSTCC", "cc"), "-std=gnu11", "-O2", "-g",
