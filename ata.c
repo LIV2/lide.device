@@ -27,16 +27,26 @@ static BYTE write_taskfile_lba48(struct IDEUnit *unit, UBYTE command, uint64_t l
 static BYTE write_taskfile_chs(struct IDEUnit *unit, UBYTE command, uint64_t lba, UBYTE sectorCount, UBYTE features);
 
 /**
- * ata_cia_settle
+ * ata_status_reg_delay
  *
  * We need a short delay before actually checking the status register to let the drive update the status
- * A CIA access takes a fixed number of E-clock cycles regardless of CPU speed
+ * To get the right delay we read a register 4 times but just throw away the result
+ * More info: https://wiki.osdev.org/ATA_PIO_Mode#400ns_delays
  *
+ * @param unit Pointer to an IDEUnit struct
 */
-static inline void ata_cia_settle(void) {
+static inline __attribute__((always_inline)) void ata_status_reg_delay(struct IDEUnit *unit) {
     asm volatile (
-        "tst.b 0xBFE001"
-        : : : "cc"
+        ".rep 4     \n\t"
+        "tst.b (%0) \n\t" // Use tst.b so we don't need to save/restore some other register
+        ".endr      \n\t"
+        :
+#ifndef TF_IDE
+        : "a" (unit->drive.status_command)
+#else
+        : "a" (unit->drive.alt_status)
+#endif
+        : "cc"
     );
 }
 
@@ -82,7 +92,7 @@ static bool ata_wait_drq(struct IDEUnit *unit, ULONG tries, bool fast) {
 
     int loops = (fast) ? 1000 : 100;
 
-    ata_cia_settle();
+    ata_status_reg_delay(unit);
 
     for (int i=0; i < tries; i++) {
         // Try a bunch of times before imposing the speed penalty of the timer...
@@ -122,7 +132,7 @@ static bool ata_tf_wait_status_irq(struct IDEUnit *unit, bool data) {
     bool result                 = false;
     UBYTE status;
 
-    ata_cia_settle();
+    ata_status_reg_delay(unit);
 
     // Drives with a buffer often have the next block ready straight away
     for (int i=0; i<TF_IRQ_POLL_LOOPS; i++) {
@@ -188,7 +198,7 @@ static bool ata_wait_complete(struct IDEUnit *unit, bool irq) {
 #ifdef TF_IDE
     if (irq && unit->itask->irqInstalled) return ata_tf_wait_status_irq(unit,false);
 #endif
-    ata_cia_settle();
+    ata_status_reg_delay(unit);
     for (ULONG i=0; i<ATA_BSY_WAIT_COUNT; i++) {
         for (int j=0; j<100; j++) {
             UBYTE status = *unit->drive.status_command;
@@ -212,7 +222,7 @@ static bool ata_wait_complete(struct IDEUnit *unit, bool irq) {
 static bool ata_wait_not_busy(struct IDEUnit *unit, ULONG tries) {
     struct timerequest *tr = unit->itask->tr;
 
-    ata_cia_settle();
+    ata_status_reg_delay(unit);
 
     for (int i=0; i < tries; i++) {
         // Try a bunch of times before imposing the speed penalty of the timer...
@@ -234,7 +244,7 @@ static bool ata_wait_not_busy(struct IDEUnit *unit, ULONG tries) {
 static bool ata_wait_ready(struct IDEUnit *unit, ULONG tries) {
     struct timerequest *tr = unit->itask->tr;
 
-    ata_cia_settle();
+    ata_status_reg_delay(unit);
 
     for (int i=0; i < tries; i++) {
         // Try a bunch of times before imposing the speed penalty of the timer...
@@ -276,7 +286,7 @@ bool ata_select(struct IDEUnit *unit, UBYTE select, bool wait)
     *unit->drive.devHead = select;
 
     if (changed && wait) {
-        sleep_us(unit->itask->tr,5); // Could possibly be replaced with call to ata_cia_settle
+        sleep_us(unit->itask->tr,5); // Could possibly be replaced with call to ata_status_reg_delay
         ata_wait_not_busy(unit,ATA_BSY_WAIT_COUNT);
     }
 
