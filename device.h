@@ -144,10 +144,6 @@ struct IOTask {
     UBYTE              channel;
 #ifdef TF_IDE
     struct TFController tf;
-    struct Interrupt   irqServer;
-    ULONG              irqSigMask;
-    BYTE               irqSigBit;
-    bool               irqInstalled;
 #endif
 };
 

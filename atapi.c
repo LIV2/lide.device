@@ -178,7 +178,6 @@ bool atapi_identify(struct IDEUnit *unit, UWORD *buffer) {
 
     // Only update the devHead register if absolutely necessary to save time
     ata_select(unit,drvSel,false);
-    ata_irq_enable(unit,false);
 
     //if (!atapi_wait_rdy(unit,ATAPI_RDY_WAIT_COUNT))
     //        return HFERR_SelTimeout;
@@ -422,7 +421,6 @@ BYTE atapi_packet(struct SCSICmd *cmd, struct IDEUnit *unit) {
 
     // Only update the devHead register if absolutely necessary to save time
     ata_select(unit,drvSelHead,true);
-    ata_irq_enable(unit,false);
 
     if (!atapi_wait_status(unit,ATAPI_BSY_WAIT_COUNT_SHORT,ata_flag_busy|ata_flag_drq,0,false)) {
         ret = IOERR_UNITBUSY;

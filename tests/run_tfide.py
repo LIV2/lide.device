@@ -91,7 +91,6 @@ static void write_byte(struct TFController *tf, ULONG offset, UBYTE value) {
 }
 static void complete_fragment(struct TFController *tf) {
     assert(pre_calls==1 && post_calls==0);
-    assert((*tf->intena & 0x80)==0);
     assert(writes==(chunks+1)*6);
     const unsigned offsets[]={0xb4,0xb5,0xb6,0xb7,0xb8,0xb9};
     for (unsigned i=0;i<6;i++) assert(write_offset[chunks*6+i]==offsets[i]);
@@ -118,7 +117,7 @@ int main(void) {
     found_exact=true;
     board[0x5c]=3; board[0x68]=0x82; board[0xe000]=0xa5;
     assert(tf_ide_init(NULL,tf));
-    assert(tf->ide==board+0x4000 && tf->intchg==board+0xd000 && tf->intena==board+0xe000);
+    assert(tf->ide==board+0x4000);
     assert(board[0x5018]==2 && board[0xe000]==0x25);
     assert(tf->caps==3 && tf->timingSaved && tf->savedTiming==0x82);
     const unsigned bad_size[]={0,0xe000};
@@ -129,8 +128,8 @@ int main(void) {
     config.cd_BoardAddr=NULL; assert(!tf_ide_init(NULL,tf)); config.cd_BoardAddr=board;
     struct TFController old={0};
     found_exact=false; assert(!tf_ide_init(NULL,&old));
-    found_legacy=true; assert(tf_ide_init(NULL,&old));
-    assert(old.ide==legacy && old.intchg==legacy+0x9000 && old.intena==legacy+0xa000);
+    legacy[0xa000]=0xa5; found_legacy=true; assert(tf_ide_init(NULL,&old));
+    assert(old.ide==legacy && legacy[0x1018]==2 && legacy[0xa000]==0x25);
     assert(!old.board && !old.caps && !old.timingSaved);
     found_exact=true; board[0x5c]=0xff; old=(struct TFController){0};
     assert(tf_ide_init(NULL,&old) && !old.caps && !old.timingSaved);
@@ -159,18 +158,14 @@ int main(void) {
     /* Each completion read follows six byte writes; fragments never cross 64 KiB. */
     const ULONG addresses[]={0x08000000,0x0800fffe,0x0800ff00,0x0800fe00,0x17fffe00};
     for (unsigned i=0;i<sizeof(addresses)/sizeof(addresses[0]);i++) {
-        for (unsigned enabled=0;enabled<2;enabled++) {
-            reset_trace(); *tf->intena=0x25|(enabled?0x80:0);
-            assert(tf_read_block(&unit,(void *)addresses[i],1));
-            ULONG a=addresses[i], total=0;
-            for (unsigned j=0;j<chunks;j++) {
-                assert(chunk_address[j]==a); a+=chunk_words[j]*2; total+=chunk_words[j]*2;
-            }
-            assert(total==512 && a==addresses[i]+512);
-            assert(pre_calls==1 && post_calls==1 && pre_length==512 && post_length==512);
-            assert(pre_address==(void *)addresses[i] && post_address==pre_address && !post_flags);
-            assert(*tf->intena==(0x25|(enabled?0x80:0)));
+        reset_trace(); assert(tf_read_block(&unit,(void *)addresses[i],1));
+        ULONG a=addresses[i], total=0;
+        for (unsigned j=0;j<chunks;j++) {
+            assert(chunk_address[j]==a); a+=chunk_words[j]*2; total+=chunk_words[j]*2;
         }
+        assert(total==512 && a==addresses[i]+512);
+        assert(pre_calls==1 && post_calls==1 && pre_length==512 && post_length==512);
+        assert(pre_address==(void *)addresses[i] && post_address==pre_address && !post_flags);
     }
     reset_trace(); assert(tf_read_block(&unit,(void *)0x0800fffe,16));
     assert(pre_calls==1 && post_calls==1 && pre_length==8192 && post_length==8192);
