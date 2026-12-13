@@ -206,14 +206,18 @@ static BYTE handle_scsi_command(struct IOStdReq *ioreq) {
 
     if (!scsi_command) return IOERR_BADADDRESS;
 
+    scsi_command->scsi_Actual = 0;
+    scsi_command->scsi_CmdActual = 0;
+    scsi_command->scsi_SenseActual = 0;
+    if (!scsi_command->scsi_Command) return IOERR_BADADDRESS;
+    if (!scsi_command->scsi_CmdLength) return IOERR_BADLENGTH;
+
     UBYTE *data    = (APTR)scsi_command->scsi_Data;
     UBYTE *command = (APTR)scsi_command->scsi_Command;
 
     uint64_t lba;
     ULONG count;
     BYTE error = 0;
-    scsi_command->scsi_SenseActual = 0;
-
 
     enum xfer_dir direction = WRITE;
 
@@ -225,6 +229,7 @@ static BYTE handle_scsi_command(struct IOStdReq *ioreq) {
         // Translate SCSI CMD to ATA
         switch (scsi_command->scsi_Command[0]) {
             case SCSI_CMD_ATA_PASSTHROUGH:
+            case SCSI_CMD_ATA_PASSTHROUGH_16:
                 error = scsi_ata_passthrough(unit,scsi_command);
                 break;
 

@@ -101,6 +101,17 @@ the TF4060 read mover where supported. Add `-d <device>` when using a
 device name other than `lide.device`. Host timing can be reduced separately
 with `-P 3`.
 
+## Drive diagnostics
+
+Use `lidetool -u 0 -I` to read the drive's IDENTIFY information. Use the
+`lidetool` supplied with the driver so that its ATA request flags match.
+
+ATA disks support SCSI ATA PASS-THROUGH (12) and (16) for non-data, PIO input
+and PIO output commands. The 16-byte form requires `EXTEND=0`; 48-bit
+pass-through and ATA register-return requests (`CK_COND`) are not supported.
+Data commands must give matching directions in the protocol, `T_DIR` and
+SCSI request flags. ATAPI devices continue to receive their commands directly.
+
 ## Boot from CDROM
 lide.device supports booting from CD-ROM but requires a CD Filesystem to be loaded for this to work.
 
