@@ -31,10 +31,12 @@
 #define SCSI_CMD_READ_CAPACITY_16 0x9E
 #define SCSI_CMD_BLANK            0xA1
 #define SCSI_CMD_ATA_PASSTHROUGH  0xA1
+#define SCSI_CMD_ATA_PASSTHROUGH_16 0x85
 #define SCSI_CHECK_CONDITION      0x02
 
 #define SZ_CDB_10 10
 #define SZ_CDB_12 12
+#define SZ_CDB_16 16
 
 #define SCSI_CD_MAX_TRACKS 100
 
@@ -159,6 +161,24 @@ struct __attribute__((packed)) SCSI_CDB_ATA {
     UBYTE reserved;
     UBYTE control;
 };
+
+struct __attribute__((packed)) SCSI_CDB_ATA_16 {
+    UBYTE operation;
+    UBYTE protocol;
+    UBYTE length;
+    UBYTE featuresHigh, features;
+    UBYTE sectorCountHigh, sectorCount;
+    UBYTE lbaLowHigh, lbaLow;
+    UBYTE lbaMidHigh, lbaMid;
+    UBYTE lbaHighHigh, lbaHigh;
+    UBYTE devHead;
+    UBYTE command;
+    UBYTE control;
+};
+
+#define ATA_EXTEND  0x01
+#define ATA_T_DIR   0x08
+#define ATA_CK_COND 0x20
 
 #define ATA_NODATA 3
 #define ATA_PIO_IN 4

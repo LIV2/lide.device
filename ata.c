@@ -1036,7 +1036,7 @@ BYTE ata_set_pio(struct IDEUnit *unit, UBYTE pio) {
 /**
  * scsi_ata_passthrough
  *
- * Handle SCSI ATA PASSTHROUGH (12) command to send ATA commands to the drive
+ * Handle SCSI ATA PASS-THROUGH (12/16) without extended taskfile registers
  *
  * Requires that the cmd->scsi_Data buffer is word aligned
  *
@@ -1046,34 +1046,62 @@ BYTE ata_set_pio(struct IDEUnit *unit, UBYTE pio) {
 */
 BYTE scsi_ata_passthrough(struct IDEUnit *unit, struct SCSICmd *cmd) {
 
-    struct SCSI_CDB_ATA *cdb = (struct SCSI_CDB_ATA *)cmd->scsi_Command;
+    if (!cmd) return IOERR_BADADDRESS;
+    cmd->scsi_CmdActual = 0;
+    cmd->scsi_Actual = 0;
+    if (!cmd->scsi_Command) return IOERR_BADADDRESS;
+    if (!cmd->scsi_CmdLength) return IOERR_BADLENGTH;
 
-    bool byt_blok  = (cdb->length & ATA_BYT_BLOK) ? true : false;
-    UBYTE protocol = (cdb->protocol >> 1) & 0x0F;
-    UBYTE t_length = cdb->length & ATA_TLEN_MASK;
-    
-    ULONG lba = ((cdb->devHead & 0x0F) << 24) |
-                (cdb->lbaHigh << 16) |
-                (cdb->lbaMid << 8) | 
-                cdb->lbaLow;
+    struct SCSI_CDB_ATA cdb;
+    switch (cmd->scsi_Command[0]) {
+        case SCSI_CMD_ATA_PASSTHROUGH:
+            if (cmd->scsi_CmdLength < SZ_CDB_12) return IOERR_BADLENGTH;
+            cdb = *(const struct SCSI_CDB_ATA *)cmd->scsi_Command;
+            break;
+
+        case SCSI_CMD_ATA_PASSTHROUGH_16: {
+            if (cmd->scsi_CmdLength < SZ_CDB_16) return IOERR_BADLENGTH;
+            const struct SCSI_CDB_ATA_16 *extended =
+                (const struct SCSI_CDB_ATA_16 *)cmd->scsi_Command;
+            /* High-order taskfile registers are not implemented here. */
+            if (extended->protocol & ATA_EXTEND) return IOERR_NOCMD;
+            cdb = (struct SCSI_CDB_ATA) {
+                .protocol = extended->protocol,
+                .length = extended->length,
+                .features = extended->features,
+                .sectorCount = extended->sectorCount,
+                .lbaLow = extended->lbaLow,
+                .lbaMid = extended->lbaMid,
+                .lbaHigh = extended->lbaHigh,
+                .devHead = extended->devHead,
+                .command = extended->command
+            };
+            break;
+        }
+        default:
+            return IOERR_NOCMD;
+    }
+
+    /* CK_COND requires an ATA return descriptor, which we do not provide. */
+    if (cdb.length & ATA_CK_COND) return IOERR_NOCMD;
+
+    bool byt_blok  = (cdb.length & ATA_BYT_BLOK) ? true : false;
+    UBYTE protocol = (cdb.protocol >> 1) & 0x0F;
+    UBYTE t_length = cdb.length & ATA_TLEN_MASK;
 
     ULONG count = 0;
-    BYTE  error = 0;
 
     volatile UWORD *src  = NULL;
     volatile UWORD *dest = NULL;
-
-    cmd->scsi_CmdActual = cmd->scsi_CmdLength;
-    cmd->scsi_Actual = 0;
 
     switch (t_length) {
         case 0x00: // No Data transferred
             break;
         case 0x01: // Transfer length in feature field
-            count = cdb->features;
+            count = cdb.features;
             break;
         case 0x02: // Transfer length in sector_count field
-            count = cdb->sectorCount;
+            count = cdb.sectorCount;
             break;
         default:
             return IOERR_BADLENGTH;
@@ -1091,6 +1119,8 @@ BYTE scsi_ata_passthrough(struct IDEUnit *unit, struct SCSICmd *cmd) {
             break;
 
         case ATA_PIO_IN: // Data to Host
+            if (!(cdb.length & ATA_T_DIR) || !(cmd->scsi_Flags & SCSIF_READ))
+                return IOERR_BADLENGTH;
             if (count < 2) return IOERR_BADLENGTH;
             if (!cmd->scsi_Data) return IOERR_BADADDRESS;
             if ((ULONG)cmd->scsi_Data & 1) return IOERR_BADADDRESS;
@@ -1099,6 +1129,8 @@ BYTE scsi_ata_passthrough(struct IDEUnit *unit, struct SCSICmd *cmd) {
             break;
 
         case ATA_PIO_OUT: // Data to Drive
+            if ((cdb.length & ATA_T_DIR) || (cmd->scsi_Flags & SCSIF_READ))
+                return IOERR_BADLENGTH;
             if (count < 2) return IOERR_BADLENGTH;
             if (!cmd->scsi_Data) return IOERR_BADADDRESS;
             if ((ULONG)cmd->scsi_Data & 1) return IOERR_BADADDRESS;
@@ -1114,7 +1146,9 @@ BYTE scsi_ata_passthrough(struct IDEUnit *unit, struct SCSICmd *cmd) {
     /* PIO is word-wide; reject odd lengths before touching the command or buffer. */
     if (count & 1) return IOERR_BADLENGTH;
 
-    UBYTE drvSel = (unit->flags.primary) ? 0xE0 : 0xF0;
+    /* Preserve LBA/CHS and head bits, but select the opened unit. */
+    UBYTE drvSel = ((unit->flags.primary) ? 0xA0 : 0xB0) |
+                   (cdb.devHead & 0x4F);
 
     ata_select(unit,drvSel,true);
 
@@ -1126,16 +1160,20 @@ BYTE scsi_ata_passthrough(struct IDEUnit *unit, struct SCSICmd *cmd) {
     ata_irq_enable(unit,false);
 
 #ifdef TF_IDE
-    if (cdb->command == ATA_CMD_SET_FEATURES && cdb->features == 3) {
+    if (cdb.command == ATA_CMD_SET_FEATURES && cdb.features == 3) {
         /* A raw transfer-mode change invalidates the negotiated host timing. */
         tf_restore_timing(&unit->itask->tf);
         unit->itask->tf.timing[unit->flags.primary ? 0 : 1] = 0;
     }
 #endif
-    if ((error = write_taskfile_lba(unit,cdb->command,lba,cdb->sectorCount,cdb->features)) != 0) {
-        ata_save_error(unit);
-        return error;
-    }
+    *unit->shadowDevHead = *unit->drive.devHead = drvSel;
+    *unit->drive.sectorCount = cdb.sectorCount;
+    *unit->drive.lbaLow = cdb.lbaLow;
+    *unit->drive.lbaMid = cdb.lbaMid;
+    *unit->drive.lbaHigh = cdb.lbaHigh;
+    *unit->drive.error_features = cdb.features;
+    *unit->drive.status_command = cdb.command;
+    cmd->scsi_CmdActual = cmd->scsi_CmdLength;
 
     if (protocol == ATA_PIO_IN || protocol == ATA_PIO_OUT) {
         for (int i = 0; i < count/2; i++) {

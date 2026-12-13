@@ -21,6 +21,8 @@ def function(filename, name):
     assert match, name
     end = source.index("\n}", match.end()) + 2
     body = source[match.start():end]
+    body = re.sub(r"\*unit->drive.status_command = ([^;]+);",
+                  r"issue_command(\1);", body)
     body = body.replace("*unit->drive.status_command", "read_status()")
     body = body.replace("*unit->drive.alt_status", "read_status()")
     line = source.count("\n", 0, match.start()) + 1
@@ -33,6 +35,7 @@ preamble = r'''
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 typedef int8_t BYTE;
 typedef uint8_t UBYTE;
@@ -62,11 +65,6 @@ typedef uintptr_t ULONG;
 #define ATA_CMD_WRITE_MULTIPLE_EXT 0x39
 #define ATA_CMD_SET_FEATURES 0xef
 #define TF_CAP_READ 1
-#define ATA_NODATA 3
-#define ATA_PIO_IN 4
-#define ATA_PIO_OUT 5
-#define ATA_BYT_BLOK 4
-#define ATA_TLEN_MASK 3
 #define IOERR_BADLENGTH -4
 #define IOERR_BADADDRESS -5
 #define IOERR_NOCMD -3
@@ -90,7 +88,12 @@ typedef void (*ata_xfer_func)(void *, void *);
 struct IDEUnit {
     struct ExecBase *SysBase;
     struct IOTask *itask;
-    struct { volatile UWORD *data; } drive;
+    struct {
+        volatile UWORD *data;
+        volatile UBYTE *devHead, *sectorCount, *lbaLow, *lbaMid, *lbaHigh;
+        volatile UBYTE *error_features;
+    } drive;
+    volatile UBYTE *shadowDevHead;
     struct { bool primary, lba48, xferMultiple; } flags;
     UBYTE multipleCount;
     UWORD blockSize;
@@ -100,24 +103,32 @@ struct IDEUnit {
 };
 enum xfer_dir { READ, WRITE };
 enum xfer { longword_movem, longword_move, word_move, tf_block_move };
-struct SCSI_CDB_ATA {
-    UBYTE operation, protocol, length, features, sectorCount, lbaLow,
-          lbaMid, lbaHigh, devHead, command, reserved, control;
-};
 struct SCSICmd {
     UBYTE *scsi_Command;
     UWORD *scsi_Data;
     ULONG scsi_Length, scsi_Actual;
     UWORD scsi_CmdLength, scsi_CmdActual;
+    UBYTE scsi_Flags;
 };
+#include "scsi.h"
+#define SCSIF_READ 1
 static UBYTE status, final_status, command, features, sector_count;
+static UBYTE device_head, shadow_head, lba_low, lba_mid, lba_high, selected;
+static unsigned selects, pass_blocks;
+static bool ready;
+
 static unsigned reads, transition_read, command_count, data_count, left;
 static UBYTE transition_status;
 static unsigned fail_command;
-static bool passthrough;
 static bool use_mover;
 static unsigned mover_calls, mover_blocks[100], restores, applies;
 static BYTE taskfile_error;
+static void issue_command(UBYTE value) {
+    command=value; ++command_count;
+    status=pass_blocks ? ata_flag_drq : final_status;
+    transition_read=reads+pass_blocks+1;
+    transition_status=final_status;
+}
 static UBYTE read_status(void) {
     if (++reads == transition_read) status = transition_status;
     return status;
@@ -132,10 +143,10 @@ static void WaitIO(struct IORequest *r) { (void)r; }
 static ULONG Wait(ULONG mask) { return mask & 1; }
 static ULONG SetSignal(ULONG v, ULONG m) { (void)v; (void)m; return 0; }
 static bool ata_select(struct IDEUnit *u, UBYTE s, bool w) {
-    (void)u; (void)s; (void)w; return false;
+    (void)u; (void)w; ++selects; selected=s; return false;
 }
 static bool ata_wait_ready(struct IDEUnit *u, ULONG tries) {
-    (void)u; (void)tries; return true;
+    (void)u; (void)tries; return ready;
 }
 static void ata_save_error(struct IDEUnit *u) { (void)u; }
 static bool ata_check_error(struct IDEUnit *u) {
@@ -159,7 +170,6 @@ static BYTE write_taskfile_lba(struct IDEUnit *u, UBYTE c, uint64_t lba,
     command=c; sector_count=count; features=f; ++command_count;
     left=count ? count : 256;
     status=ata_flag_drq;
-    if (passthrough) { transition_read=reads+2; transition_status=0; }
     return taskfile_error;
 }
 static void transfer_sector(void *src, void *dst) {
@@ -172,15 +182,25 @@ tests = r'''
 #line 1 "ata-tests"
 static void reset(void) {
     status=reads=transition_read=command_count=data_count=fail_command=0;
-    passthrough=false;
+    ready=true; selects=0; pass_blocks=1; final_status=0;
     use_mover=false; mover_calls=restores=applies=0; taskfile_error=0;
+}
+static void reject_passthrough(struct IDEUnit *unit, struct SCSICmd *cmd, BYTE error) {
+    reset();
+    cmd->scsi_Actual=cmd->scsi_CmdActual=999;
+    assert(scsi_ata_passthrough(unit,cmd)==error);
+    assert(!command_count && !selects && !restores && !applies);
+    assert(!cmd->scsi_Actual && !cmd->scsi_CmdActual);
 }
 int main(void) {
     struct MsgPort port={.mp_SigBit=0};
     struct timerequest timer={.tr_node.io_Message.mn_ReplyPort=&port};
     struct IOTask task={.tr=&timer, .irqSigMask=2};
     UWORD mmio[256], buffer[257*256];
-    struct IDEUnit unit={.itask=&task, .drive.data=mmio,
+    struct IDEUnit unit={.itask=&task,
+        .drive={.data=mmio, .devHead=&device_head, .sectorCount=&sector_count,
+            .lbaLow=&lba_low, .lbaMid=&lba_mid, .lbaHigh=&lba_high,
+            .error_features=&features}, .shadowDevHead=&shadow_head,
         .flags.primary=true, .multipleCount=1, .blockSize=512, .xferMethod=word_move,
         .write_fast=transfer_sector, .write_unaligned=transfer_sector,
         .read_fast=transfer_sector, .read_unaligned=transfer_sector,
@@ -200,22 +220,137 @@ int main(void) {
     puts("PASS: ATA/ATAPI readiness rejects busy/error DRQ and waits for BSY");
 
     for (unsigned dir=0; dir<2; dir++) {
-        reset(); passthrough=true;
+        reset();
         for (unsigned i=0;i<256;i++) { mmio[i]=0xa000+i; buffer[i]=0xb000+i; }
-        struct SCSI_CDB_ATA cdb={.protocol=(dir?ATA_PIO_OUT:ATA_PIO_IN)<<1,
-            .length=ATA_BYT_BLOK|2, .sectorCount=1, .features=0x55, .command=0xec};
+        struct SCSI_CDB_ATA cdb={.operation=SCSI_CMD_ATA_PASSTHROUGH, .protocol=(dir?ATA_PIO_OUT:ATA_PIO_IN)<<1,
+            .length=ATA_BYT_BLOK|2|(dir?0:ATA_T_DIR), .sectorCount=1, .features=0x55, .command=0xec};
         struct SCSI_CDB_ATA original=cdb;
         struct SCSICmd cmd={.scsi_Command=(UBYTE *)&cdb, .scsi_Data=buffer,
-            .scsi_Length=512, .scsi_CmdLength=12};
+            .scsi_Length=512, .scsi_CmdLength=12, .scsi_Flags=dir?0:SCSIF_READ};
         assert(scsi_ata_passthrough(&unit,&cmd)==0 && cmd.scsi_Actual==512);
         assert(sector_count==1 && features==0x55 && !memcmp(&cdb,&original,sizeof cdb));
         for (unsigned i=1;i<256;i++) assert(mmio[i]==0xa000+i);
         if (dir) assert(mmio[0]==0xb0ff);
         else for (unsigned i=0;i<256;i++) assert(buffer[i]==0xa000);
-        reset(); passthrough=true; cdb.length=2; cdb.sectorCount=3;
+        reset(); cdb.length=2; cdb.sectorCount=3;
         assert(scsi_ata_passthrough(&unit,&cmd)==IOERR_BADLENGTH && command_count==0);
     }
     puts("PASS: passthrough uses fixed port, preserves CDB and bounds odd lengths");
+
+    /* Both CDB layouts must reach the same low-byte taskfile, including
+     * non-data commands, CHS/LBA selection and the opened master/slave.
+     */
+    assert(sizeof(struct SCSI_CDB_ATA)==12);
+    assert(sizeof(struct SCSI_CDB_ATA_16)==16);
+    for (unsigned ext=0; ext<2; ext++) for (unsigned dir=0; dir<3; dir++)
+    for (unsigned slave=0; slave<2; slave++) for (unsigned lba=0; lba<2; lba++) {
+        UBYTE cdb[16]={0}, original[16];
+        unsigned step=ext?2:1, f=ext?4:3, len=ext?16:12;
+        cdb[0]=ext?SCSI_CMD_ATA_PASSTHROUGH_16:SCSI_CMD_ATA_PASSTHROUGH;
+        cdb[1]=(dir==2?ATA_NODATA:dir?ATA_PIO_OUT:ATA_PIO_IN)<<1;
+        cdb[2]=dir==2?0:ATA_BYT_BLOK|2|(dir?0:ATA_T_DIR);
+        cdb[f]=0x55; cdb[f+step]=dir==2?0x87:1;
+        cdb[f+2*step]=0x12; cdb[f+3*step]=0x34; cdb[f+4*step]=0x56;
+        cdb[ext?13:8]=5|(lba?0x40:0)|(slave?0:0x10);
+        cdb[ext?14:9]=dir==2?0xe5:dir?0x30:0xec;
+        if (ext) for (unsigned i=3;i<=11;i+=2) cdb[i]=0xff;
+        memcpy(original,cdb,sizeof cdb);
+        struct SCSICmd cmd={.scsi_Command=cdb, .scsi_CmdLength=len,
+            .scsi_Data=dir==2?NULL:buffer, .scsi_Length=dir==2?0:512,
+            .scsi_Flags=dir==0?SCSIF_READ:0};
+        reset(); pass_blocks=dir==2?0:1; unit.flags.primary=!slave;
+        assert(scsi_ata_passthrough(&unit,&cmd)==0);
+        assert(cmd.scsi_Actual==(dir==2?0:512) && cmd.scsi_CmdActual==len);
+        assert(command_count==1 && command==cdb[ext?14:9]);
+        assert(features==0x55 && sector_count==(dir==2?0x87:1));
+        assert(lba_low==0x12 && lba_mid==0x34 && lba_high==0x56);
+        UBYTE expected=(slave?0xb0:0xa0)|(lba?0x40:0)|5;
+        assert(device_head==expected && shadow_head==expected && selected==expected);
+        assert(!memcmp(original,cdb,sizeof cdb));
+#ifdef TF_IDE
+        assert(!restores && !applies);
+#endif
+    }
+    unit.flags.primary=true;
+    puts("PASS: PASS12/PASS16 preserve taskfile fields and enforce unit selection");
+
+    /* Exact short allocations let ASan catch even speculative CDB reads. */
+    for (unsigned ext=0; ext<2; ext++) for (unsigned n=0; n<(ext?16:12); n++) {
+        UBYTE *short_cdb=malloc(n?n:1);
+        memset(short_cdb,0,n?n:1);
+        short_cdb[0]=ext?SCSI_CMD_ATA_PASSTHROUGH_16:SCSI_CMD_ATA_PASSTHROUGH;
+        struct SCSICmd cmd={.scsi_Command=short_cdb, .scsi_CmdLength=n};
+        reject_passthrough(&unit,&cmd,IOERR_BADLENGTH);
+        free(short_cdb);
+    }
+    struct SCSICmd missing={.scsi_CmdLength=12};
+    reject_passthrough(&unit,&missing,IOERR_BADADDRESS);
+    reset(); assert(scsi_ata_passthrough(&unit,NULL)==IOERR_BADADDRESS && !selects);
+
+    for (unsigned ext=0; ext<2; ext++) for (unsigned bad=0; bad<12; bad++) {
+        UBYTE cdb[16]={0};
+        unsigned f=ext?4:3, count_pos=ext?6:4;
+        cdb[0]=ext?SCSI_CMD_ATA_PASSTHROUGH_16:SCSI_CMD_ATA_PASSTHROUGH;
+        cdb[1]=ATA_PIO_IN<<1; cdb[2]=ATA_T_DIR|ATA_BYT_BLOK|2;
+        cdb[count_pos]=1; cdb[ext?14:9]=0xec;
+        struct SCSICmd cmd={.scsi_Command=cdb, .scsi_CmdLength=ext?16:12,
+            .scsi_Data=buffer, .scsi_Length=512, .scsi_Flags=SCSIF_READ};
+        BYTE expected=IOERR_BADLENGTH;
+        switch (bad) {
+            case 0: cdb[2]|=ATA_CK_COND; expected=IOERR_NOCMD; break;
+            case 1: cdb[1]=6<<1; expected=IOERR_NOCMD; break;
+            case 2: cdb[2]&=~ATA_T_DIR; break;
+            case 3: cmd.scsi_Flags=0; break;
+            case 4: cdb[1]=ATA_PIO_OUT<<1; cmd.scsi_Flags=0; break;
+            case 5: cdb[1]=ATA_PIO_OUT<<1; cdb[2]&=~ATA_T_DIR; break;
+            case 6: cdb[2]|=ATA_TLEN_MASK; break;
+            case 7: cmd.scsi_Length=511; break;
+            case 8: cmd.scsi_Data=NULL; expected=IOERR_BADADDRESS; break;
+            case 9: cmd.scsi_Data=(UWORD *)((UBYTE *)buffer+1); expected=IOERR_BADADDRESS; break;
+            case 10: cdb[2]=ATA_T_DIR|1; cdb[f]=3; break;
+            case 11: cdb[1]=ATA_NODATA<<1; break;
+        }
+        reject_passthrough(&unit,&cmd,expected);
+    }
+    UBYTE extended[16]={SCSI_CMD_ATA_PASSTHROUGH_16,(ATA_NODATA<<1)|ATA_EXTEND};
+    struct SCSICmd unsupported={.scsi_Command=extended,.scsi_CmdLength=16};
+    reject_passthrough(&unit,&unsupported,IOERR_NOCMD);
+    extended[0]=0xff;
+    reject_passthrough(&unit,&unsupported,IOERR_NOCMD);
+    puts("PASS: invalid CDBs, directions and options fail before controller access");
+
+    struct SCSI_CDB_ATA pass={.operation=SCSI_CMD_ATA_PASSTHROUGH,
+        .protocol=ATA_PIO_IN<<1,.length=ATA_T_DIR|ATA_BYT_BLOK|2,
+        .sectorCount=2,.command=0x20};
+    struct SCSICmd request={.scsi_Command=(UBYTE *)&pass,.scsi_CmdLength=12,
+        .scsi_Data=buffer,.scsi_Length=1024,.scsi_Flags=SCSIF_READ};
+    reset(); pass_blocks=2;
+    assert(scsi_ata_passthrough(&unit,&request)==0 && request.scsi_Actual==1024);
+    for (unsigned i=0;i<4;i++) {
+        const UBYTE failures[]={ata_flag_busy,ata_flag_error,ata_flag_df,ata_flag_drq};
+        reset(); pass_blocks=2; final_status=failures[i];
+        assert(scsi_ata_passthrough(&unit,&request)==HFERR_BadStatus);
+        assert(request.scsi_Actual==0 && command_count==1);
+    }
+    reset(); ready=false;
+    assert(scsi_ata_passthrough(&unit,&request)==HFERR_SelTimeout && !command_count);
+    puts("PASS: pass-through waits for final completion and propagates errors");
+#ifdef TF_IDE
+    for (unsigned ext=0; ext<2; ext++) for (unsigned slave=0; slave<2; slave++) {
+        UBYTE cdb[16]={0};
+        cdb[0]=ext?SCSI_CMD_ATA_PASSTHROUGH_16:SCSI_CMD_ATA_PASSTHROUGH;
+        cdb[1]=ATA_NODATA<<1; cdb[ext?4:3]=3;
+        cdb[ext?6:4]=12; cdb[ext?14:9]=ATA_CMD_SET_FEATURES;
+        struct SCSICmd cmd={.scsi_Command=cdb,.scsi_CmdLength=ext?16:12};
+        reset(); pass_blocks=0; unit.flags.primary=!slave;
+        task.tf.timing[0]=task.tf.timing[1]=2;
+        assert(scsi_ata_passthrough(&unit,&cmd)==0);
+        assert(restores==1 && applies==0 && task.tf.timing[slave]==0);
+        assert(task.tf.timing[!slave]==2 && sector_count==12);
+    }
+    unit.flags.primary=true;
+    puts("PASS: both pass-through formats invalidate raw TF transfer-mode timing");
+#endif
 
     /* Complete every command before counting a successful write. */
     const UBYTE endings[]={0,0x80,1,0x20,8};
@@ -286,7 +421,8 @@ with tempfile.TemporaryDirectory(prefix="lide-ata-") as directory:
         source += function("atapi.c", "atapi_wait_drq") + tests
         (path / "test.c").write_text(source)
         command = [os.environ.get("HOSTCC", "cc"), "-std=gnu11", "-O2", "-g",
-                   "-fsanitize=address,undefined", "-fno-omit-frame-pointer"]
+                   "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
+                   "-I", str(ROOT)]
         if tf:
             command.append("-DTF_IDE=1")
         subprocess.run(command + [str(path / "test.c"), "-o", str(path / "test")], check=True)

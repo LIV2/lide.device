@@ -364,7 +364,7 @@ BYTE identify(struct IOStdReq *req) {
       cmd->scsi_Length = 512;
       cmd->scsi_Command[0] = SCSI_CMD_ATA_PASSTHROUGH;
       cmd->scsi_Command[1] = (4<<1); // PIO IN
-      cmd->scsi_Command[2] = 4 | 2;  //BYT_BLOK | T_LEN etc
+      cmd->scsi_Command[2] = 8 | 4 | 2; // T_DIR | BYT_BLOK | T_LENGTH
       cmd->scsi_Command[4] = 1;      // 1 sector (512 bytes)
       cmd->scsi_Command[9] = 0xEC;   // Identify;
 
