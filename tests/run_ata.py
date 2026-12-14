@@ -23,6 +23,9 @@ def function(filename, name):
     body = source[match.start():end]
     body = re.sub(r"\*unit->drive.status_command = ([^;]+);",
                   r"issue_command(\1);", body)
+    body = re.sub(r"\*(unit->drive\.(?:error_features|sectorCount|lbaLow|lbaMid"
+                  r"|lbaHigh))\s*=(?!=)\s*([^;]+);",
+                  r"write_register(\1, \2);", body)
     body = body.replace("*unit->drive.status_command", "read_status()")
     body = body.replace("*unit->drive.alt_status", "read_status()")
     line = source.count("\n", 0, match.start()) + 1
@@ -129,6 +132,13 @@ static void issue_command(UBYTE value) {
     transition_read=reads+pass_blocks+1;
     transition_status=final_status;
 }
+/* 48-bit taskfile registers are two deep; the drive keeps the previous byte. */
+static UBYTE previous[5];
+static void write_register(volatile UBYTE *reg, UBYTE value) {
+    volatile UBYTE *const fifo[]={&features,&sector_count,&lba_low,&lba_mid,&lba_high};
+    for (unsigned i=0;i<5;i++) if (reg==fifo[i]) previous[i]=*reg;
+    *reg=value;
+}
 static UBYTE read_status(void) {
     if (++reads == transition_read) status = transition_status;
     return status;
@@ -184,6 +194,8 @@ static void reset(void) {
     status=reads=transition_read=command_count=data_count=fail_command=0;
     ready=true; selects=0; pass_blocks=1; final_status=0;
     use_mover=false; mover_calls=restores=applies=0; taskfile_error=0;
+    features=sector_count=lba_low=lba_mid=lba_high=0;
+    memset(previous,0,sizeof previous);
 }
 static void reject_passthrough(struct IDEUnit *unit, struct SCSICmd *cmd, BYTE error) {
     reset();
@@ -267,6 +279,8 @@ int main(void) {
         UBYTE expected=(slave?0xb0:0xa0)|(lba?0x40:0)|5;
         assert(device_head==expected && shadow_head==expected && selected==expected);
         assert(!memcmp(original,cdb,sizeof cdb));
+        /* Without EXTEND the 0xff high bytes must never reach the drive. */
+        for (unsigned i=0;i<5;i++) assert(!previous[i]);
 #ifdef TF_IDE
         assert(!restores && !applies);
 #endif
@@ -312,12 +326,55 @@ int main(void) {
         }
         reject_passthrough(&unit,&cmd,expected);
     }
-    UBYTE extended[16]={SCSI_CMD_ATA_PASSTHROUGH_16,(ATA_NODATA<<1)|ATA_EXTEND};
-    struct SCSICmd unsupported={.scsi_Command=extended,.scsi_CmdLength=16};
-    reject_passthrough(&unit,&unsupported,IOERR_NOCMD);
-    extended[0]=0xff;
+    UBYTE unknown[16]={0xff,ATA_NODATA<<1};
+    struct SCSICmd unsupported={.scsi_Command=unknown,.scsi_CmdLength=16};
     reject_passthrough(&unit,&unsupported,IOERR_NOCMD);
     puts("PASS: invalid CDBs, directions and options fail before controller access");
+
+    /* EXTEND loads every register's high (HOB) byte before its low byte,
+     * so the drive sees both, and widens the transfer length to 16 bits.
+     */
+    for (unsigned dir=0; dir<3; dir++) {
+        struct SCSI_CDB_ATA_16 cdb={.operation=SCSI_CMD_ATA_PASSTHROUGH_16,
+            .protocol=(dir==2?ATA_NODATA:dir?ATA_PIO_OUT:ATA_PIO_IN)<<1|ATA_EXTEND,
+            .length=dir==2?0:ATA_BYT_BLOK|2|(dir?0:ATA_T_DIR),
+            .featuresHigh=0x11, .features=0x55, .sectorCountHigh=1,
+            .sectorCount=dir==2?0x87:0, .lbaLowHigh=0x33, .lbaLow=0x12,
+            .lbaMidHigh=0x44, .lbaMid=0x34, .lbaHighHigh=0x66, .lbaHigh=0x56,
+            .devHead=0x40, .command=dir==2?0xea:dir?0x34:0x24};
+        struct SCSI_CDB_ATA_16 original=cdb;
+        ULONG length=dir==2?0:256*512;
+        struct SCSICmd cmd={.scsi_Command=(UBYTE *)&cdb, .scsi_CmdLength=16,
+            .scsi_Data=dir==2?NULL:buffer, .scsi_Length=length,
+            .scsi_Flags=dir==0?SCSIF_READ:0};
+        reset(); pass_blocks=dir==2?0:256;
+        assert(scsi_ata_passthrough(&unit,&cmd)==0);
+        assert(cmd.scsi_Actual==length && cmd.scsi_CmdActual==16);
+        assert(command_count==1 && command==cdb.command && device_head==0xe0);
+        const UBYTE high[5]={0x11,1,0x33,0x44,0x66};
+        assert(!memcmp(previous,high,sizeof high));
+        assert(features==0x55 && sector_count==cdb.sectorCount);
+        assert(lba_low==0x12 && lba_mid==0x34 && lba_high==0x56);
+        assert(!memcmp(&cdb,&original,sizeof cdb));
+    }
+
+    /* A byte count in the feature field takes its high byte too. */
+    struct SCSI_CDB_ATA_16 wide={.operation=SCSI_CMD_ATA_PASSTHROUGH_16,
+        .protocol=ATA_PIO_IN<<1|ATA_EXTEND, .length=ATA_T_DIR|1,
+        .featuresHigh=2, .command=0xec};
+    struct SCSICmd widened={.scsi_Command=(UBYTE *)&wide, .scsi_CmdLength=16,
+        .scsi_Data=buffer, .scsi_Length=257*512, .scsi_Flags=SCSIF_READ};
+    reset();
+    assert(scsi_ata_passthrough(&unit,&widened)==0 && widened.scsi_Actual==512);
+    assert(previous[0]==2 && features==0);
+
+    /* 0x101 blocks exceed the 256 block limit; without EXTEND it is one block. */
+    wide.length=ATA_T_DIR|ATA_BYT_BLOK|2; wide.sectorCountHigh=1; wide.sectorCount=1;
+    reject_passthrough(&unit,&widened,IOERR_BADLENGTH);
+    wide.protocol&=~ATA_EXTEND; reset();
+    assert(scsi_ata_passthrough(&unit,&widened)==0 && widened.scsi_Actual==512);
+    assert(sector_count==1 && !previous[1]);
+    puts("PASS: PASS16 EXTEND loads HOB registers first and widens transfer lengths");
 
     struct SCSI_CDB_ATA pass={.operation=SCSI_CMD_ATA_PASSTHROUGH,
         .protocol=ATA_PIO_IN<<1,.length=ATA_T_DIR|ATA_BYT_BLOK|2,

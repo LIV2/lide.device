@@ -107,8 +107,7 @@ Use `lidetool -u 0 -I` to read the drive's IDENTIFY information. Use the
 `lidetool` supplied with the driver so that its ATA request flags match.
 
 ATA disks support SCSI ATA PASS-THROUGH (12) and (16) for non-data, PIO input
-and PIO output commands. The 16-byte form requires `EXTEND=0`; 48-bit
-pass-through and ATA register-return requests (`CK_COND`) are not supported.
+and PIO output commands. ATA register-return requests (`CK_COND`) are not supported.
 Data commands must give matching directions in the protocol, `T_DIR` and
 SCSI request flags. ATAPI devices continue to receive their commands directly.
 

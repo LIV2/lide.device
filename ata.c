@@ -1052,30 +1052,31 @@ BYTE scsi_ata_passthrough(struct IDEUnit *unit, struct SCSICmd *cmd) {
     if (!cmd->scsi_Command) return IOERR_BADADDRESS;
     if (!cmd->scsi_CmdLength) return IOERR_BADLENGTH;
 
-    struct SCSI_CDB_ATA cdb;
+    struct SCSI_CDB_ATA_16 cdb = {0};
+    bool extend = false;
+
     switch (cmd->scsi_Command[0]) {
         case SCSI_CMD_ATA_PASSTHROUGH:
             if (cmd->scsi_CmdLength < SZ_CDB_12) return IOERR_BADLENGTH;
-            cdb = *(const struct SCSI_CDB_ATA *)cmd->scsi_Command;
+            const struct SCSI_CDB_ATA *cdb12 = (const struct SCSI_CDB_ATA *)cmd->scsi_Command;
+            cdb = (struct SCSI_CDB_ATA_16) {
+                .protocol    = cdb12->protocol,
+                .length      = cdb12->length,
+                .features    = cdb12->features,
+                .sectorCount = cdb12->sectorCount,
+                .lbaLow      = cdb12->lbaLow,
+                .lbaMid      = cdb12->lbaMid,
+                .lbaHigh     = cdb12->lbaHigh,
+                .devHead     = cdb12->devHead,
+                .command     = cdb12->command,
+                .control     = cdb12->control
+            };
             break;
 
         case SCSI_CMD_ATA_PASSTHROUGH_16: {
             if (cmd->scsi_CmdLength < SZ_CDB_16) return IOERR_BADLENGTH;
-            const struct SCSI_CDB_ATA_16 *extended =
-                (const struct SCSI_CDB_ATA_16 *)cmd->scsi_Command;
-            /* High-order taskfile registers are not implemented here. */
-            if (extended->protocol & ATA_EXTEND) return IOERR_NOCMD;
-            cdb = (struct SCSI_CDB_ATA) {
-                .protocol = extended->protocol,
-                .length = extended->length,
-                .features = extended->features,
-                .sectorCount = extended->sectorCount,
-                .lbaLow = extended->lbaLow,
-                .lbaMid = extended->lbaMid,
-                .lbaHigh = extended->lbaHigh,
-                .devHead = extended->devHead,
-                .command = extended->command
-            };
+            cdb = *(const struct SCSI_CDB_ATA_16 *)cmd->scsi_Command;
+            extend = (cdb.protocol & ATA_EXTEND);
             break;
         }
         default:
@@ -1099,9 +1100,11 @@ BYTE scsi_ata_passthrough(struct IDEUnit *unit, struct SCSICmd *cmd) {
             break;
         case 0x01: // Transfer length in feature field
             count = cdb.features;
+            if (extend) count |= (ULONG)cdb.featuresHigh << 8;
             break;
         case 0x02: // Transfer length in sector_count field
             count = cdb.sectorCount;
+            if (extend) count |= (ULONG)cdb.sectorCountHigh << 8;
             break;
         default:
             return IOERR_BADLENGTH;
@@ -1167,10 +1170,17 @@ BYTE scsi_ata_passthrough(struct IDEUnit *unit, struct SCSICmd *cmd) {
     }
 #endif
     *unit->shadowDevHead = *unit->drive.devHead = drvSel;
-    *unit->drive.sectorCount = cdb.sectorCount;
-    *unit->drive.lbaLow = cdb.lbaLow;
-    *unit->drive.lbaMid = cdb.lbaMid;
-    *unit->drive.lbaHigh = cdb.lbaHigh;
+    if (extend) {
+        *unit->drive.sectorCount    = cdb.sectorCountHigh;
+        *unit->drive.lbaLow         = cdb.lbaLowHigh;
+        *unit->drive.lbaMid         = cdb.lbaMidHigh;
+        *unit->drive.lbaHigh        = cdb.lbaHighHigh;
+        *unit->drive.error_features = cdb.featuresHigh;
+    }
+    *unit->drive.sectorCount    = cdb.sectorCount;
+    *unit->drive.lbaLow         = cdb.lbaLow;
+    *unit->drive.lbaMid         = cdb.lbaMid;
+    *unit->drive.lbaHigh        = cdb.lbaHigh;
     *unit->drive.error_features = cdb.features;
     *unit->drive.status_command = cdb.command;
     cmd->scsi_CmdActual = cmd->scsi_CmdLength;
