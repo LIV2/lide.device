@@ -883,11 +883,16 @@ static void CheckAndFixDevName(struct MountData *md, UBYTE *bname)
 				// if already ends to .<digit>: increase digit by one
 				name[len - 1]++;
 			} else {
-				// else append .1
+				// else append .1, shorten the name to 28 characters if needed
+				if (len > 28) {
+					if (name[len - 2] == '.' && name[len - 1] == '9')
+						break; // no more names to try
+					len = 28;
+				}
 				name[len++] = '.';
 				name[len++] = '1';
 				name[len] = 0;
-				bname[0] += 2;
+				bname[0] = len;
 			}
 			dbg("-> new device name '%s'\n", name);
 			// retry
