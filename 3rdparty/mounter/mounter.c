@@ -96,7 +96,7 @@
 #ifndef A4091
 #define printf(...)
 #endif
-#define MAX_BLOCKSIZE 2048
+#define MAX_BLOCKSIZE 4096
 #define LSEG_DATASIZE (512 / 4 - 5)
 
 #if NO_CONFIGDEV
@@ -1615,6 +1615,12 @@ next_lun:
 									break;
 
 								case DG_DIRECT_ACCESS: // DISK
+									// md->buf holds three blocks of up to MAX_BLOCKSIZE
+									if (geom.dg_SectorSize > MAX_BLOCKSIZE) {
+										printf("Unsupported block size %"PRIu32".\n",
+											geom.dg_SectorSize);
+										break;
+									}
 									ret = ScanRDSK(md);
 #ifdef DISKLABELS
 									if (ret==-1)
