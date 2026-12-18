@@ -42,11 +42,11 @@ struct Config *config;
 
 /**
  * MakeSCSICmd
- * 
+ *
  * Creates an new SCSICmd struct and CDB
- * 
+ *
  * @param cdbSize Size of CDB to create
- * @returns Pointer to an initialized SCSICmd struct 
+ * @returns Pointer to an initialized SCSICmd struct
 */
 struct SCSICmd * MakeSCSICmd(ULONG cdbSize) {
     UBYTE          *cdb = NULL;
@@ -72,9 +72,9 @@ struct SCSICmd * MakeSCSICmd(ULONG cdbSize) {
 
 /**
  * DeleteSCSICmd
- * 
+ *
  * Delete a SCSICmd and its CDB
- * 
+ *
  * @param cmd Pointer to a SCSICmd struct to be deleted
 */
 void DeleteSCSICmd(struct SCSICmd *cmd) {
@@ -85,12 +85,12 @@ void DeleteSCSICmd(struct SCSICmd *cmd) {
     }
 }
 
-/** 
+/**
  * doScsiInquiry
- * 
+ *
  * Send an INQUIRY command to the device and print the details
- * 
- * @param req An open IOStdReq 
+ *
+ * @param req An open IOStdReq
  */
 static void doScsiInquiry(struct IOStdReq *req) {
   BYTE error = 0;
@@ -135,7 +135,7 @@ static void doScsiInquiry(struct IOStdReq *req) {
       } else {
         if (error)
           printf("IO Error %d\n", error);
-        
+
         if (cmd->scsi_Status)
           printf("SCSI Status: %d\n",cmd->scsi_Status);
       }
@@ -166,15 +166,15 @@ static const char * xferName(enum xfer method) {
   }
 }
 
-/** 
+/**
  * DumpUnit
- * 
+ *
  * Print various details of the Unit
- * 
- * @param req An open IOStdReq 
+ *
+ * @param req An open IOStdReq
  */
-static void DumpUnit(struct IOStdReq *req) { 
-  
+static void DumpUnit(struct IOStdReq *req) {
+
     struct IDEUnit *unit = (struct IDEUnit *)req->io_Unit;
 
     printf("Device Type:         %d\n", unit->deviceType);
@@ -198,10 +198,10 @@ static void DumpUnit(struct IOStdReq *req) {
 
 /**
  * setTransferMode
- * 
+ *
  * Set the requested transfer method on the unit
- * 
- * @param req An open IOStdReq 
+ *
+ * @param req An open IOStdReq
  */
 BYTE setTransferMode(struct IOStdReq *req) {
   BYTE error = 0;
@@ -234,10 +234,10 @@ BYTE setTransferMode(struct IOStdReq *req) {
 
 /**
  * setPio
- * 
+ *
  * Set the requested pio mode on the unit
- * 
- * @param req An open IOStdReq 
+ *
+ * @param req An open IOStdReq
  */
 BYTE setPio(struct IOStdReq *req,int pio) {
   BYTE error = 0;
@@ -281,7 +281,7 @@ static void identify_decode(UWORD *buf) {
     int bit;
     unsigned int atastd;
     int pio;
-  
+
     for (int i=0; i<256; i++)
       buf[i] = __bswap16(buf[i]);
 
@@ -341,12 +341,67 @@ static void identify_decode(UWORD *buf) {
 }
 
 /**
+ * smart_status
+ * 
+ * smart_status will send a SMART Return Status command to the drive
+ * The drive will report if a threshold exceeded condition has been met
+ * 
+ * @param req an opened IOReq
+ * @return smart_status_t 
+ */
+smart_status_t smart_status(struct IOStdReq *req) {
+  smart_status_t ret = SMART_UNSUPPORTED;
+  BYTE error = 0;
+  UWORD status;
+
+  struct SCSICmd *cmd = MakeSCSICmd(SZ_CDB_12);
+  struct SCSI_ATA_DESC_RETURN sense = {0};
+  if (cmd) {
+    cmd->scsi_Flags = SCSIF_AUTOSENSE;
+    cmd->scsi_SenseData = (UBYTE *)&sense;
+    cmd->scsi_SenseLength = sizeof(sense);
+    cmd->scsi_Command[0] = SCSI_CMD_ATA_PASSTHROUGH;
+    cmd->scsi_Command[1] = ATA_NODATA << 1;
+    cmd->scsi_Command[2] = ATA_CK_COND;
+    cmd->scsi_Command[3] = 0xDA; // Return status
+    cmd->scsi_Command[6] = 0x4F; // LBA mid: SMART key
+    cmd->scsi_Command[7] = 0xC2; // LBA high: SMART key
+    cmd->scsi_Command[9] = 0xB0; // SMART
+
+    req->io_Offset  = 0;
+    req->io_Actual  = 0;
+    req->io_Length  = sizeof(struct SCSICmd);
+    req->io_Command = HD_SCSICMD;
+    req->io_Data    = cmd;
+
+    error = DoIO((struct IORequest *)req);
+
+    if (error == HFERR_BadStatus) {
+      if (cmd->scsi_SenseActual == sizeof(sense)) {
+        if (sense.senseKey == 0x01 && sense.ascq == 0x1D) {
+          status = (sense.lbaHigh << 8 | sense.lbaMid);
+          if (status == 0xC24F) {
+            ret = SMART_OK;
+          } else if (status == 0x2CF4) {
+            ret = SMART_WARN;
+          } else {
+            ret = SMART_UNKNOWN;
+          }
+        }
+      }
+    }
+    DeleteSCSICmd(cmd);
+  }
+  return ret;
+}
+
+/**
  * ident
- * 
+ *
  * Send an IDENTIFY DEVICE command to the device
- * 
+ *
  * @param req An opened IOStdReq
- * 
+ *
  * @return non-zero on error
  */
 BYTE identify(struct IOStdReq *req) {
@@ -387,11 +442,28 @@ BYTE identify(struct IOStdReq *req) {
 
       if (error)
         printf("IO Error %d\n", error);
-      
+
       if (cmd->scsi_Status)
         printf("SCSI Status: %d\n",cmd->scsi_Status);
 
       identify_decode(buf);
+
+      if (buf[82] & 1) {
+        if (buf[85] & 1) {
+          smart_status_t smart = smart_status(req);
+          if (smart != SMART_UNSUPPORTED) {
+            printf("SMART:        ");
+            switch (smart) {
+              case SMART_OK:      printf("OK\n");      break;
+              case SMART_WARN:    printf("WARNING\n"); break;
+              default:
+              case SMART_UNKNOWN: printf("UNKNOWN\n"); break;
+            }
+          }
+        } else {
+          printf("SMART:        Disabled\n");
+        }
+      }
       FreeMem(buf,512);
     }
     DeleteSCSICmd(cmd);
