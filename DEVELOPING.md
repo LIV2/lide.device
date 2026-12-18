@@ -72,7 +72,7 @@ Things that are cheap on a 68020+ but costly on a 68000:
 
 The hot section of `ata.c` is built with its own `#pragma GCC optimize` flags; read the comments there before changing them. Keep optimisations for faster CPUs, such as the TF IDE block mover, behind their build's `#ifdef` so plain 68000 builds don't pay for them.
 
-When changing a hot path, check the generated code with `m68k-amigaos-objdump -d` and measure on a 68000, on real hardware or in an emulator, with [devtest](https://github.com/cdhooper/amiga_devtest) (`devtest -b lide.device <unit>`). Many CF cards transfer one sector per DRQ block, which is where per-block overhead shows up the most. Test that case too by running `lidetool -u <unit> -M 0` first.
+When changing a hot path, check the generated code with `m68k-amigaos-objdump -d` and measure on a 68000, on real hardware or in an emulator, with [devtest](https://github.com/cdhooper/amiga_devtest) (`devtest -b lide.device <unit>`). Many CF cards transfer one sector per DRQ block, which is where per-block overhead shows up the most.
 
 ## Repository layout
 

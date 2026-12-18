@@ -22,7 +22,6 @@ struct Config {
   int Unit;
   int Mode;
   int Pio;
-  int Multiple;
   char *Device;
   bool DumpInfo;
   bool DumpIdent;

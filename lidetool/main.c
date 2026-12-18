@@ -188,8 +188,8 @@ static void DumpUnit(struct IOStdReq *req) {
     printf("Logical Sectors:     %llu\n", (uint64_t)unit->logicalSectors);
     printf("READ/WRITE Multiple: %s\n", (unit->flags.xferMultiple) ? "Yes" : "No");
     printf("Multiple count:      %d\n", unit->multipleCount);
-    printf("Last Error: ");
-    for (int i=0; i<6; i++) {
+    printf("Last taskfile: ");
+    for (int i=0; i<7; i++) {
       printf("%02x ",unit->last_error[i]);
     }
     printf("\n");
@@ -401,28 +401,6 @@ BYTE identify(struct IOStdReq *req) {
   return error;
 }
 
-
-/**
- * setMultiple
- * 
- * @param req An open IOStdReq
- * @param multiple Multiple count
- * 
-*/
-static void setMultiple(struct IOStdReq *req, int multiple) {
-  struct IDEUnit *unit = (struct IDEUnit *)req->io_Unit;
-
-  if (multiple > 0) {
-    unit->flags.xferMultiple = true;
-    unit->multipleCount = multiple;
-    printf("set multiple transfer: %d\n",multiple);
-  } else {
-    printf("Transfer multiple disabled.\n");
-    unit->flags.xferMultiple = false;
-    unit->multipleCount = 1;
-  }
-
-}
 int main(int argc, char *argv[])
 {
   int rc = 0;
@@ -451,10 +429,6 @@ int main(int argc, char *argv[])
               doScsiInquiry(req);
               DumpUnit(req);
             }
-          }
-
-          if (config->Multiple >= 0) {
-            setMultiple(req,config->Multiple);
           }
 
           if (config->Pio >= 0) {

@@ -43,7 +43,6 @@ struct Config* configure(int argc, char *argv[]) {
 
   config->Unit = -1;
   config->Mode = -1;
-  config->Multiple = -1;
   config->Pio = -1;
   config->Device = "lide.device";
   config->DumpInfo = false;
@@ -60,14 +59,6 @@ struct Config* configure(int argc, char *argv[]) {
         case 'P':
           if (i+1 < argc) {
             config->Pio = (*argv[i+1])-'0';
-            i++;
-            cmd_selected = true;
-          }
-          break;
-
-        case 'M':
-          if (i+1 < argc) {
-            config->Multiple = (*argv[i+1])-'0';
             i++;
             cmd_selected = true;
           }
