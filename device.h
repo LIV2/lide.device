@@ -83,7 +83,7 @@ struct IDEUnit {
     struct SCSICmd *senseCmd;
     UBYTE unitNum;
     UBYTE deviceType;
-    UBYTE last_error[6];
+    UBYTE last_error[7];
     UWORD openCount;
     UWORD changeCount;
     UWORD heads;

@@ -63,6 +63,7 @@ static void ata_save_error(struct IDEUnit *unit) {
     unit->last_error[3] = *unit->drive.lbaLow;
     unit->last_error[4] = *unit->drive.status_command;
     unit->last_error[5] = *unit->drive.devHead;
+    unit->last_error[6] = *unit->drive.sectorCount;
 }
 
 /**
@@ -986,10 +987,9 @@ BYTE scsi_ata_passthrough(struct IDEUnit *unit, struct SCSICmd *cmd) {
             return IOERR_NOCMD;
     }
 
-    /* CK_COND requires an ATA return descriptor, which we do not provide. */
-    if (cdb.length & ATA_CK_COND) return IOERR_NOCMD;
+    bool byt_blok = (cdb.length & ATA_BYT_BLOK);
+    bool ck_cond = (cdb.length & ATA_CK_COND);
 
-    bool byt_blok  = (cdb.length & ATA_BYT_BLOK) ? true : false;
     UBYTE protocol = (cdb.protocol >> 1) & 0x0F;
     UBYTE t_length = cdb.length & ATA_TLEN_MASK;
 
@@ -1084,6 +1084,7 @@ BYTE scsi_ata_passthrough(struct IDEUnit *unit, struct SCSICmd *cmd) {
     *unit->drive.lbaHigh        = cdb.lbaHigh;
     *unit->drive.error_features = cdb.features;
     *unit->drive.status_command = cdb.command;
+
     cmd->scsi_CmdActual = cmd->scsi_CmdLength;
 
     if (protocol == ATA_PIO_IN || protocol == ATA_PIO_OUT) {
@@ -1112,7 +1113,44 @@ BYTE scsi_ata_passthrough(struct IDEUnit *unit, struct SCSICmd *cmd) {
         return IOERR_ABORTED;
     }
 
+    ata_save_error(unit);
+
     cmd->scsi_Actual = count;
 
+    /* CK_COND shall generate a check condition on command completion. */
+    if (ck_cond) {
+        if (cmd->scsi_Flags & SCSIF_AUTOSENSE && cmd->scsi_SenseData) {
+            struct SCSI_ATA_DESC_RETURN sense;
+            ULONG senseCopyLen = sizeof(struct SCSI_ATA_DESC_RETURN);
+
+            if (senseCopyLen > cmd->scsi_SenseLength) senseCopyLen = cmd->scsi_SenseLength;
+
+            ata_sense_desc(unit, &sense, ck_cond);
+            memcpy(cmd->scsi_SenseData, &sense, senseCopyLen);
+            cmd->scsi_SenseActual = senseCopyLen;
+        }
+        return HFERR_BadStatus;
+    }
+
     return 0;
+}
+
+void ata_sense_desc(struct IDEUnit *unit, struct SCSI_ATA_DESC_RETURN *s, bool ck_cond) {
+    memset(s, 0, sizeof(struct SCSI_ATA_DESC_RETURN));
+    if (ck_cond) {
+        s->senseKey = 0x01; // Recovered error
+        s->ascq     = 0x1D; // ATA pass-through information available
+    }
+    s->responseCode     = 0x72;
+    s->additional       = 0x0E;
+    s->descriptorCode   = 0x09; // ATA Status return
+    s->descriptorLength = 0x0C;
+    s->extend           = 0;    // Not extended
+    s->error            = unit->last_error[0];
+    s->lbaHigh          = unit->last_error[1];
+    s->lbaMid           = unit->last_error[2];
+    s->lbaLow           = unit->last_error[3];
+    s->status           = unit->last_error[4];
+    s->device           = unit->last_error[5];
+    s->sectorCount      = unit->last_error[6];
 }

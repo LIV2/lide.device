@@ -7,6 +7,7 @@
 
 #include <stdbool.h>
 #include "device.h"
+#include "scsi.h"
 #include <exec/types.h>
 
 #define MAX_TRANSFER_SECTORS 256 // Max amount of sectors to transfer per read/write command
@@ -129,6 +130,7 @@ void ata_set_xfer(struct IDEUnit *unit, enum xfer method);
 BYTE ata_readwrite(void *buffer, uint64_t lba, ULONG count, ULONG *actual, struct IDEUnit *unit, enum xfer_dir dir);
 BYTE ata_set_pio(struct IDEUnit *unit, UBYTE pio);
 BYTE scsi_ata_passthrough( struct IDEUnit *unit, struct SCSICmd *cmd);
+void ata_sense_desc(struct IDEUnit *unit, struct SCSI_ATA_DESC_RETURN *s, bool ck_cond);
 
 void ata_read_unaligned_long(void *source asm("a0"), void *destination asm("a1"));
 void ata_write_unaligned_long(void *source asm("a0"), void *destination asm("a1"));

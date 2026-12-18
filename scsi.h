@@ -176,6 +176,25 @@ struct __attribute__((packed)) SCSI_CDB_ATA_16 {
     UBYTE control;
 };
 
+struct __attribute__((packed)) SCSI_ATA_DESC_RETURN {
+    UBYTE responseCode;
+    UBYTE senseKey;
+    UBYTE asc;
+    UBYTE ascq;
+    UBYTE reserved1[3];
+    UBYTE additional;
+    UBYTE descriptorCode;
+    UBYTE descriptorLength;
+    UBYTE extend;
+    UBYTE error;
+    UBYTE sectorCountHigh, sectorCount;
+    UBYTE lbaLowHigh, lbaLow;
+    UBYTE lbaMidHigh, lbaMid;
+    UBYTE lbaHighHigh, lbaHigh;
+    UBYTE device;
+    UBYTE status;
+};
+
 #define ATA_EXTEND  0x01
 #define ATA_T_DIR   0x08
 #define ATA_CK_COND 0x20

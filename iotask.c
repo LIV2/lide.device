@@ -110,6 +110,8 @@ static BYTE handle_scsi_command(struct IOStdReq *ioreq) {
 
     if (!scsi_command) return IOERR_BADADDRESS;
 
+    struct SCSI_CDB_6 *cdb = (struct SCSI_CDB_6 *)scsi_command->scsi_Command;
+
     scsi_command->scsi_Actual = 0;
     scsi_command->scsi_CmdActual = 0;
     scsi_command->scsi_SenseActual = 0;
@@ -206,6 +208,31 @@ static BYTE handle_scsi_command(struct IOStdReq *ioreq) {
                 }
                 break;
 
+            case SCSI_CMD_REQUEST_SENSE:
+                if (scsi_command->scsi_Data == NULL) {
+                    error = IOERR_BADADDRESS;
+                    break;
+                }
+
+                count = scsi_command->scsi_Length;
+                if (count > cdb->length) count = cdb->length;
+
+                if (cdb->lba_high & 0x01) { // ATA sense descriptor?
+                    struct SCSI_ATA_DESC_RETURN sense;
+                    ata_sense_desc(unit, &sense, false);
+                    if (count > sizeof(sense)) count = sizeof(sense);
+                    memcpy(scsi_command->scsi_Data, &sense, count);
+                } else {
+                    // Just report NO SENSE
+                    const struct SCSI_FIXED_SENSE sense = {
+                        .response   = 0x70,
+                        .additional = 10
+                    };
+                    if (count > sizeof(sense)) count = sizeof(sense);
+                    memcpy(scsi_command->scsi_Data, &sense, count);
+                }
+                scsi_command->scsi_Actual = count;
+                break;
             default:
                 error = IOERR_NOCMD;
                 break;

@@ -90,6 +90,7 @@ struct IDEUnit {
     volatile UBYTE *shadowDevHead;
     struct { bool primary, lba48, xferMultiple; } flags;
     UBYTE multipleCount;
+    UBYTE last_error[7];
     UWORD blockSize;
     int xferMethod;
     ata_xfer_func write_fast, write_unaligned, read_fast, read_unaligned;
@@ -103,9 +104,12 @@ struct SCSICmd {
     ULONG scsi_Length, scsi_Actual;
     UWORD scsi_CmdLength, scsi_CmdActual;
     UBYTE scsi_Flags;
+    UBYTE *scsi_SenseData;
+    UWORD scsi_SenseLength, scsi_SenseActual;
 };
 #include "scsi.h"
 #define SCSIF_READ 1
+#define SCSIF_AUTOSENSE 2
 static UBYTE status, final_status, command, features, sector_count;
 static UBYTE device_head, shadow_head, lba_low, lba_mid, lba_high, selected;
 static unsigned selects, pass_blocks;
@@ -117,11 +121,18 @@ static unsigned fail_command;
 static bool use_mover;
 static unsigned mover_calls, mover_blocks[100], restores, applies;
 static BYTE taskfile_error;
+/* Registers the drive loads on command: error, count, LBA low/mid/high. */
+static bool has_result;
+static UBYTE result[5];
 static void issue_command(UBYTE value) {
     command=value; ++command_count;
     status=pass_blocks ? ata_flag_drq : final_status;
     transition_read=reads+pass_blocks+1;
     transition_status=final_status;
+    if (has_result) {
+        features=result[0]; sector_count=result[1];
+        lba_low=result[2]; lba_mid=result[3]; lba_high=result[4];
+    }
 }
 /* 48-bit taskfile registers are two deep; the drive keeps the previous byte. */
 static UBYTE previous[5];
@@ -143,7 +154,6 @@ static bool ata_select(struct IDEUnit *u, UBYTE s, bool w) {
 static bool ata_wait_ready(struct IDEUnit *u, ULONG tries) {
     (void)u; (void)tries; return ready;
 }
-static void ata_save_error(struct IDEUnit *u) { (void)u; }
 static bool ata_check_error(struct IDEUnit *u) {
     (void)u; return status & (ata_flag_error | ata_flag_df);
 }
@@ -180,6 +190,7 @@ static void reset(void) {
     use_mover=false; mover_calls=restores=applies=0; taskfile_error=0;
     features=sector_count=lba_low=lba_mid=lba_high=0;
     memset(previous,0,sizeof previous);
+    has_result=false; memset(result,0,sizeof result);
 }
 static void reject_passthrough(struct IDEUnit *unit, struct SCSICmd *cmd, BYTE error) {
     reset();
@@ -291,7 +302,7 @@ int main(void) {
             .scsi_Data=buffer, .scsi_Length=512, .scsi_Flags=SCSIF_READ};
         BYTE expected=IOERR_BADLENGTH;
         switch (bad) {
-            case 0: cdb[2]|=ATA_CK_COND; expected=IOERR_NOCMD; break;
+            case 0: cdb[2]=(cdb[2]|ATA_CK_COND)&~ATA_T_DIR; break;
             case 1: cdb[1]=6<<1; expected=IOERR_NOCMD; break;
             case 2: cdb[2]&=~ATA_T_DIR; break;
             case 3: cmd.scsi_Flags=0; break;
@@ -372,6 +383,75 @@ int main(void) {
     reset(); ready=false;
     assert(scsi_ata_passthrough(&unit,&request)==HFERR_SelTimeout && !command_count);
     puts("PASS: pass-through waits for final completion and propagates errors");
+
+    /* CK_COND ends a successful command with CHECK CONDITION and the result
+     * taskfile in an ATA Status Return descriptor. Distinct result registers
+     * pin each byte: high bytes are zero and precede each low byte, and Count
+     * becomes FFh as CHECK POWER MODE reports for an active drive.
+     */
+    const UBYTE drive_result[5]={0x11,0xff,0x9a,0xbc,0xde};
+    const UBYTE descriptor[22]={0x72,0x01,0x00,0x1d,0,0,0,0x0e,0x09,0x0c,0,
+        0x11,0,0xff,0,0x9a,0,0xbc,0,0xde,0xa0,0x50};
+    assert(sizeof(struct SCSI_ATA_DESC_RETURN)==sizeof descriptor);
+    for (unsigned ext=0; ext<2; ext++) for (unsigned variant=0; variant<7; variant++) {
+        UBYTE cdb[16]={0}, original[16], sense[32];
+        cdb[0]=ext?SCSI_CMD_ATA_PASSTHROUGH_16:SCSI_CMD_ATA_PASSTHROUGH;
+        cdb[1]=ATA_NODATA<<1; cdb[2]=ATA_CK_COND;
+        cdb[ext?6:4]=0x55; cdb[ext?14:9]=0xe5;
+        struct SCSICmd cmd={.scsi_Command=cdb, .scsi_CmdLength=ext?16:12,
+            .scsi_Flags=SCSIF_AUTOSENSE, .scsi_SenseData=sense,
+            .scsi_SenseLength=sizeof sense};
+        BYTE expected=HFERR_BadStatus;
+        UWORD sensed=sizeof descriptor;
+        switch (variant) {
+            case 1: cmd.scsi_SenseLength=sizeof descriptor; break;
+            case 2: cmd.scsi_SenseLength=sensed=18; break;
+            case 3: cmd.scsi_SenseLength=sensed=0; break;
+            case 4: cmd.scsi_Flags=0; sensed=0; break;
+            case 5: cmd.scsi_SenseData=NULL; sensed=0; break;
+            case 6: cdb[2]=0; expected=0; sensed=0; break;
+        }
+        memcpy(original,cdb,sizeof cdb);
+        memset(sense,0xee,sizeof sense);
+        memset(unit.last_error,0,sizeof unit.last_error);
+        reset(); pass_blocks=0; final_status=ata_flag_ready|0x10;
+        has_result=true; memcpy(result,drive_result,sizeof result);
+        assert(scsi_ata_passthrough(&unit,&cmd)==expected);
+        assert(command_count==1 && !cmd.scsi_Actual && cmd.scsi_CmdActual==cmd.scsi_CmdLength);
+        assert(cmd.scsi_SenseActual==sensed && !memcmp(sense,descriptor,sensed));
+        for (unsigned i=sensed; i<sizeof sense; i++) assert(sense[i]==0xee);
+        assert(!memcmp(original,cdb,sizeof cdb));
+        /* Success saves the taskfile for a later REQUEST SENSE with DESC set. */
+        UBYTE deferred[sizeof descriptor];
+        struct SCSI_ATA_DESC_RETURN later;
+        memcpy(deferred,descriptor,sizeof deferred);
+        deferred[1]=deferred[3]=0;
+        memset(&later,0xee,sizeof later);
+        ata_sense_desc(&unit,&later,false);
+        assert(!memcmp(&later,deferred,sizeof deferred));
+    }
+
+    /* Data still transfers; only the completion status changes. */
+    UBYTE identify[12]={SCSI_CMD_ATA_PASSTHROUGH,ATA_PIO_IN<<1,
+        ATA_CK_COND|ATA_T_DIR|ATA_BYT_BLOK|2,0,1,0,0,0,0,0xec};
+    UBYTE checked_sense[sizeof descriptor];
+    struct SCSICmd checked={.scsi_Command=identify,.scsi_CmdLength=12,
+        .scsi_Data=buffer,.scsi_Length=512,.scsi_Flags=SCSIF_READ|SCSIF_AUTOSENSE,
+        .scsi_SenseData=checked_sense,.scsi_SenseLength=sizeof checked_sense};
+    reset(); final_status=ata_flag_ready|0x10;
+    assert(scsi_ata_passthrough(&unit,&checked)==HFERR_BadStatus);
+    assert(checked.scsi_Actual==512 && checked.scsi_SenseActual==sizeof descriptor);
+    assert(checked_sense[1]==0x01 && checked_sense[3]==0x1d && checked_sense[21]==0x50);
+
+    /* An ATA error is not a recovered error: no descriptor, but the failing
+     * taskfile stays saved for REQUEST SENSE.
+     */
+    reset(); final_status=ata_flag_ready|ata_flag_error;
+    has_result=true; result[0]=0x04; checked.scsi_SenseActual=0;
+    assert(scsi_ata_passthrough(&unit,&checked)==HFERR_BadStatus);
+    assert(!checked.scsi_Actual && !checked.scsi_SenseActual);
+    assert(unit.last_error[0]==0x04 && unit.last_error[4]==(ata_flag_ready|ata_flag_error));
+    puts("PASS: CK_COND returns the ATA status descriptor and saves the taskfile");
 #ifdef TF_IDE
     for (unsigned ext=0; ext<2; ext++) for (unsigned slave=0; slave<2; slave++) {
         UBYTE cdb[16]={0};
@@ -443,8 +523,8 @@ int main(void) {
 }
 '''
 
-names = ["ata_wait_drq", "ata_wait_complete", "ata_read", "ata_write", "ata_readwrite",
-         "ata_set_pio", "scsi_ata_passthrough"]
+names = ["ata_save_error", "ata_wait_drq", "ata_wait_complete", "ata_read", "ata_write",
+         "ata_readwrite", "ata_set_pio", "ata_sense_desc", "scsi_ata_passthrough"]
 with tempfile.TemporaryDirectory(prefix="lide-ata-") as directory:
     path = Path(directory)
     for tf in (False, True):
