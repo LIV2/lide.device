@@ -95,58 +95,75 @@ void DeleteSCSICmd(struct SCSICmd *cmd) {
 static void doScsiInquiry(struct IOStdReq *req) {
   BYTE error = 0;
   struct SCSICmd *cmd;
-  struct SCSI_Inquiry *data;
+  struct SCSI_Inquiry data __attribute__((aligned(2))) = {0};
+  char vendor[9];
+  char product[17];
+  char revision[5];
+  char serial[9];
+
+  memset(vendor,0,9);
+  memset(product,0,17);
+  memset(revision,0,5);
+  memset(serial,0,9);
 
   if ((cmd = MakeSCSICmd(SZ_CDB_10)) != NULL) {
-    if ((data = AllocMem(100,MEMF_ANY|MEMF_CLEAR)) != NULL) {
-      char vendor[9];
-      char product[17];
-      char revision[5];
-      char serial[9];
+    cmd->scsi_Command[0] = SCSI_CMD_INQUIRY;
+    cmd->scsi_Command[2] = 0;
+    cmd->scsi_Command[4] = sizeof(struct SCSI_Inquiry);
+    cmd->scsi_Data   = (UWORD *)&data;
+    cmd->scsi_Length = sizeof(struct SCSI_Inquiry);
+    cmd->scsi_Flags  = SCSIF_READ;
 
-      cmd->scsi_Command[0] = SCSI_CMD_INQUIRY;
-      cmd->scsi_Command[2] = 0;
-      cmd->scsi_Command[4] = sizeof(struct SCSI_Inquiry);
-      cmd->scsi_Data   = (UWORD *)data;
-      cmd->scsi_Length = 100;
-      cmd->scsi_Flags  = SCSIF_READ;
+    req->io_Actual  = 0;
+    req->io_Length  = sizeof(struct SCSICmd);
+    req->io_Command = HD_SCSICMD;
+    req->io_Data    = cmd;
+    req->io_Offset  = 0;
 
-      req->io_Actual  = 0;
-      req->io_Length  = 100;
-      req->io_Command = HD_SCSICMD;
-      req->io_Data    = cmd;
-      req->io_Offset  = 0;
-
-      error = DoIO((struct IORequest *)req);
-      if (error == 0 && cmd->scsi_Status == 0) {
-        memset(vendor,0,9);
-        memset(product,0,17);
-        memset(revision,0,5);
-        memset(serial,0,9);
-
-        strncpy(vendor, data->vendor, 8);
-        strncpy(product, data->product, 16);
-        strncpy(revision, data->revision, 4);
-        strncpy(serial, data->serial, 8);
-        printf("Vendor:              %s\n",vendor);
-        printf("Product:             %s\n", product);
-        printf("Revision:            %s\n", revision);
-        printf("Serial:              %s\n", serial);
-      } else {
-        if (error)
-          printf("IO Error %d\n", error);
-
-        if (cmd->scsi_Status)
-          printf("SCSI Status: %d\n",cmd->scsi_Status);
-      }
-      FreeMem(data,100);
+    error = DoIO((struct IORequest *)req);
+    if (error == 0 && cmd->scsi_Status == 0) {
+      strncpy(vendor, data.vendor, 8);
+      strncpy(product, data.product, 16);
+      strncpy(revision, data.revision, 4);
+      strncpy(serial, data.serial, 8);
+      printf("Peripheral type:     %i\n", (data.peripheral_type & 0x1F));
+      printf("Vendor:              %s\n", vendor);
+      printf("Product:             %s\n", product);
+      printf("Revision:            %s\n", revision);
+      printf("Serial:              %s\n", serial);
     } else {
-      printf("Failed to allocate memory.\n");
-    }
+      if (error)
+        printf("IO Error %d\n", error);
 
+      if (cmd->scsi_Status)
+        printf("SCSI Status: %d\n",cmd->scsi_Status);
+    }
     DeleteSCSICmd(cmd);
   } else {
     printf("Failed to allocate memory.\n");
+  }
+}
+
+/** unitIsAtapi
+ * 
+ */
+static BYTE unitIsAtapi(struct IOStdReq *req) {
+  BYTE error = -1;
+
+  struct DriveGeometry geo = {0};
+  req->io_Command = TD_GETGEOMETRY;
+  req->io_Actual  = 0;
+  req->io_Offset  = 0;
+  req->io_Error   = 0;
+  req->io_Flags   = 0;
+  req->io_Length  = sizeof(geo);
+  req->io_Data    = &geo;
+
+  if ((error = DoIO((struct IORequest *)req)) == 0) {
+    return (geo.dg_Flags & DGF_REMOVABLE || geo.dg_DeviceType != DG_DIRECT_ACCESS);
+  } else {
+    printf("TD_GETGEOMETRY IO Error: %d\n", error);
+    return -1;
   }
 }
 
@@ -477,6 +494,7 @@ int main(int argc, char *argv[])
 {
   int rc = 0;
   int error = 0;
+  BYTE atapi = 0;
 
   if ((config = configure(argc,argv)) != NULL) {
     struct MsgPort *mp = NULL;
@@ -508,7 +526,14 @@ int main(int argc, char *argv[])
           }
 
           if (config->DumpIdent) {
-            identify(req);
+            atapi = unitIsAtapi(req);
+            if (atapi != -1) {
+              if (atapi == 0) {
+                identify(req);
+              } else {
+                printf("IDENTIFY refused for ATAPI devices.\n");
+              }
+            }
           }
 
           CloseDevice((struct IORequest *)req);
