@@ -7,6 +7,9 @@ TARGET=lide.device
 ODFS_VERSION=0.9.0
 ODFS_URL="https://github.com/reinauer/ODFileSystem/releases/download/v$(ODFS_VERSION)/ODFileSystem-rom"
 
+PARMA_VERSION=1.0
+PARMA_URL="https://github.com/LIV2/parma/releases/download/Release-$(PARMA_VERSION)/parma.lha"
+
 BGREEN = \033[1;32m
 GREEN = \033[0;32m
 WHITE = \033[1;37m
@@ -152,7 +155,17 @@ $(BUILDDIR)/AIDE-boot-$(VERSION).adf: $(BUILDDIR)/AIDE-$(PROJECT)
 
 $(BUILDDIR)/odfs.rom:
 	@printf "${WHITE}#### Retrieving ODFS ####${NC}\n"
+	@mkdir -p $(BUILDDIR)
 	curl -fSsL $(ODFS_URL) -o $@
+
+$(BUILDDIR)/parma:
+	@printf "${WHITE}#### Retrieving parma ####${NC}\n"
+	@mkdir -p $(BUILDDIR)
+	@tmp=$$(mktemp -d) || exit 1; \
+	trap 'rm -rf "$$tmp"' EXIT INT TERM; \
+	curl -fSsL $(PARMA_URL) -o $$tmp/parma.lha && \
+	lha xfiw=$(BUILDDIR) $$tmp/parma.lha parma/parma 1>/dev/null
+	@printf "Done.\n"
 
 $(BUILDDIR)/amigapci-lide.rom: $(BUILDDIR)/amigapci-lide.device
 	@printf "${WHITE}#### Building $@ ####${NC}\n"
@@ -160,7 +173,7 @@ $(BUILDDIR)/amigapci-lide.rom: $(BUILDDIR)/amigapci-lide.device
 
 disk:	$(BUILDDIR)/$(DISK) $(BUILDDIR)/AIDE-boot-$(VERSION).adf
 
-$(BUILDDIR)/$(DISK): $(ROM) $(BUILDDIR)/lide.device $(BUILDDIR)/AIDE-lide.device lideflash/lideflash lidetool/lidetool $(BUILDDIR)/odfs.rom
+$(BUILDDIR)/$(DISK): $(ROM) $(BUILDDIR)/lide.device $(BUILDDIR)/AIDE-lide.device lideflash/lideflash lidetool/lidetool $(BUILDDIR)/odfs.rom $(BUILDDIR)/parma
 	@printf "${WHITE}#### Building $@ ####${NC}\n"
 	@mkdir -p $(BUILDDIR)
 	@echo 'lideflash -I lide.rom' > $(BUILDDIR)/startup-sequence
@@ -168,6 +181,7 @@ $(BUILDDIR)/$(DISK): $(ROM) $(BUILDDIR)/lide.device $(BUILDDIR)/AIDE-lide.device
 	                            boot install + \
 	                            write $(ROM) + \
 	                            write $(BUILDDIR)/odfs.rom odfs.rom + \
+	                            write $(BUILDDIR)/parma parma + \
 	                            write lidetool/lidetool lidetool + \
 	                            write lideflash/lideflash lideflash + \
 	                            makedir s + \
