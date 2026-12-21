@@ -1,22 +1,23 @@
 #!/bin/bash
-set -e -u
+set -e -u -o pipefail
 REPO="https://github.com/A4091/mounter"
-TMPDIR=./tmp
 CURRENT=$(cat upstream-commit)
+TMPDIR=$(mktemp -d)
 
-rm -rf "${TMPDIR}"
-mkdir -p "${TMPDIR}"
+cleanup() {
+    rm -rf "${TMPDIR}"
+}
+
+trap cleanup EXIT
 
 git clone "${REPO}" "${TMPDIR}"
 NEW=$(git -C "${TMPDIR}" rev-parse HEAD)
 
 if [[ "${NEW}" = "${CURRENT}" ]]; then
     echo "Already up to date."
-    rm -rf "${TMPDIR}"
     exit 0
 fi
 
 git -C "${TMPDIR}" format-patch "${CURRENT}" --stdout > "${TMPDIR}/mounter.patch"
 git am --directory "3rdparty/mounter" "${TMPDIR}/mounter.patch"
 echo "${NEW}" > upstream-commit
-rm -rf "${TMPDIR}"
