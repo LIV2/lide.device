@@ -1135,6 +1135,15 @@ BYTE scsi_ata_passthrough(struct IDEUnit *unit, struct SCSICmd *cmd) {
     return 0;
 }
 
+/**
+ * ata_sense_desc
+ * 
+ * Fill a sense buffer with the ATA Descriptor return data
+ * 
+ * @param unit Pointer to an IDEUnit struct
+ * @param s pointer to the sense buffer
+ * @param ck_cond CC bit, set to have a sensekey/ascq of 0x1/0x1D
+ */
 void ata_sense_desc(struct IDEUnit *unit, struct SCSI_ATA_DESC_RETURN *s, bool ck_cond) {
     memset(s, 0, sizeof(struct SCSI_ATA_DESC_RETURN));
     if (ck_cond) {
