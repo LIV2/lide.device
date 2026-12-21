@@ -162,6 +162,7 @@ static BYTE handle_scsi_command(struct IOStdReq *ioreq) {
 
             case SCSI_CMD_READ_6:
                 direction = READ;
+                /* fall through */
             case SCSI_CMD_WRITE_6:
                 lba   = (((((struct SCSI_CDB_6 *)command)->lba_high & 0x1F) << 16) |
                         ((struct SCSI_CDB_6 *)command)->lba_mid << 8 |
@@ -173,6 +174,7 @@ static BYTE handle_scsi_command(struct IOStdReq *ioreq) {
 
             case SCSI_CMD_READ_10:
                 direction = READ;
+                /* fall through */
             case SCSI_CMD_WRITE_10:
                 lba   = ((struct SCSI_CDB_10 *)command)->lba;
                 count = ((struct SCSI_CDB_10 *)command)->length;
@@ -180,6 +182,7 @@ static BYTE handle_scsi_command(struct IOStdReq *ioreq) {
 
             case SCSI_CMD_READ_16:
                 direction = READ;
+                /* fall through */
             case SCSI_CMD_WRITE_16:
                 lba   = ((struct SCSI_CDB_16 *)command)->lba;
                 count = ((struct SCSI_CDB_16 *)command)->length;

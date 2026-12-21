@@ -1459,6 +1459,7 @@ BYTE atapi_handle_scsi_command(struct IDEUnit *unit, struct SCSICmd *scsi_comman
             for (int i=1; i < scsi_command->scsi_CmdLength; i++) {
                 scsi_command->scsi_Command[i] = 0;
             }
+            /* fall through */
 
         default:
             if (!((ULONG)scsi_command->scsi_Data & 0x01)) { // Buffer is word-aligned?
