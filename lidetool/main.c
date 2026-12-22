@@ -527,12 +527,10 @@ int main(int argc, char *argv[])
 
           if (config->DumpIdent) {
             atapi = unitIsAtapi(req);
-            if (atapi != -1) {
-              if (atapi == 0) {
-                identify(req);
-              } else {
-                printf("IDENTIFY refused for ATAPI devices.\n");
-              }
+            if (atapi == 0) {
+              identify(req);
+            } else {
+              printf("IDENTIFY refused.\n");
             }
           }
 
