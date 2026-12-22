@@ -629,16 +629,30 @@ exit:
     dev->lib.lib_OpenCnt--;
 }
 
-
+/**
+ * td_get_geometry
+ *
+ * Returns the cached geometry of a unit, this does not access the drive
+ *
+ * For ATAPI drives the geometry is updated when the media presence changes, see atapi_update_presence()
+ * This does not wait for the media to become ready, use CMD_START first if that is needed (i.e for CD Boot)
+ *
+ * @param ioreq The IORequest
+ * @returns IO Error, TDERR_DiskChanged if no media is present
+ */
 static BYTE td_get_geometry(struct IOStdReq *ioreq) {
+    BYTE error;
+
     if (ioreq->io_Data == NULL || ((ULONG)ioreq->io_Data & 1))
         return IOERR_BADADDRESS;
-    
+
     if (ioreq->io_Length < sizeof(struct DriveGeometry))
         return IOERR_BADLENGTH;
 
     struct DriveGeometry *geometry = (struct DriveGeometry *)ioreq->io_Data;
     struct IDEUnit *unit = (struct IDEUnit *)ioreq->io_Unit;
+
+    if (!unit->flags.mediumPresent) return TDERR_DiskChanged;
 
     // Clear the geometry struct beforehand to make sure reserved / unused parts are zero
     memset(geometry,0,sizeof(struct DriveGeometry));
@@ -662,7 +676,6 @@ static BYTE td_get_geometry(struct IOStdReq *ioreq) {
 
     return 0;
 }
-
 
 /*
  * device dependent close function

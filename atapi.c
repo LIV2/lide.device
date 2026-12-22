@@ -621,7 +621,7 @@ BYTE atapi_test_unit_ready(struct IDEUnit *unit, bool immediate) {
                 Trace("SenseKey: %lx ASC: %lx ASQ: %lx\n",senseKey,asc,asq);
                 switch (senseKey) {
                     case 0x02: // Not ready
-                        if (asc == 0x04) { // Becoming ready
+                        if (asc == 0x04 && asq != 0x02 && asq != 0x03) { // Becoming ready
                             // The medium is becoming ready, wait a few seconds before checking again
                             ret = TDERR_DiskChanged;
                                 if (!immediate)
@@ -1114,7 +1114,6 @@ BYTE atapi_start_stop_unit(struct IDEUnit *unit, bool start, bool loej, bool imm
 
     // If start but not loading (i.e CMD_START) wait for the media to become ready
     // This is possibly not standard behavior but is here for cd boot support
-    // Mounter calls CMD_START before TD_CHANGESTATE so we want it to be ready after CMD_START
     // If not we still call TUR to trigger the side-effect of updating media presence
     bool wait_for_ready = (start && !loej);
     atapi_test_unit_ready(unit,!wait_for_ready);
