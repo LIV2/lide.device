@@ -22,6 +22,18 @@
 #include "blockcopy.h"
 #include "lide_alib.h"
 
+enum atapi_sense_event {
+    ATAPI_SENSE_RECOVERED,
+    ATAPI_SENSE_BECOMING_READY,
+    ATAPI_SENSE_NOT_READY,
+    ATAPI_SENSE_MEDIA_CHANGED,
+    ATAPI_SENSE_UNIT_ATTENTION,
+    ATAPI_SENSE_WRITE_PROTECT,
+    ATAPI_SENSE_OTHER
+};
+
+static void atapi_reconcile_media(struct IDEUnit *unit, bool ready, bool media_changed);
+
 /**
  * atapi_status_reg_delay
  *
@@ -250,6 +262,69 @@ bool atapi_init_unit(struct IDEUnit *unit, UWORD *buffer) {
 }
 
 /**
+ * atapi_fetch_sense
+ *
+ * Issue REQUEST SENSE and fill a fixed-format sense buffer.
+ * Unlike atapi_autosense(), this does not retry.
+ *
+ * @param unit Pointer to an IDEUnit struct
+ * @param sense Pointer to the destination sense buffer
+ * @return non-zero on error
+ */
+static BYTE atapi_fetch_sense(struct IDEUnit *unit, struct SCSI_FIXED_SENSE *sense) {
+    struct SCSICmd *cmd;
+    BYTE ret;
+
+    memset(sense,0,sizeof(*sense));
+
+    if ((cmd = scsi_get_sense_cmd(unit)) == NULL) return TDERR_NoMem;
+
+    cmd->scsi_Command[0] = SCSI_CMD_REQUEST_SENSE;
+    cmd->scsi_Command[4] = sizeof(*sense);
+    cmd->scsi_CmdLength  = sizeof(struct SCSI_CDB_10);
+    cmd->scsi_Length     = sizeof(*sense);
+    cmd->scsi_Data       = (UWORD *)sense;
+    cmd->scsi_Flags      = SCSIF_READ;
+
+    ret = atapi_packet(cmd,unit);
+    Trace("ATAPI RS: Status %lx\n",ret);
+
+    scsi_release_sense_cmd(unit);
+    return ret;
+}
+
+/**
+ * atapi_classify_sense
+ *
+ * Map sense data onto the events the ATAPI paths already distinguish.
+ * TUR treats ASC 04h with ASCQ 02h/03h as not becoming ready; other callers do not.
+ *
+ * @param sense Pointer to fixed-format sense data
+ * @param strict_becoming_ready If true, apply the TUR ASCQ becoming-ready rule
+ * @return classified sense event
+ */
+static enum atapi_sense_event atapi_classify_sense(const struct SCSI_FIXED_SENSE *sense, bool strict_becoming_ready) {
+    UBYTE key = sense->senseKey & 0x0F;
+
+    switch (key) {
+        case 0x01:
+            return ATAPI_SENSE_RECOVERED;
+        case 0x02:
+            if (sense->asc == 0x04 && (!strict_becoming_ready || (sense->asq != 0x02 && sense->asq != 0x03)))
+                return ATAPI_SENSE_BECOMING_READY;
+            return ATAPI_SENSE_NOT_READY;
+        case 0x06:
+            if (sense->asc == 0x28)
+                return ATAPI_SENSE_MEDIA_CHANGED;
+            return ATAPI_SENSE_UNIT_ATTENTION;
+        case 0x07:
+            return ATAPI_SENSE_WRITE_PROTECT;
+        default:
+            return ATAPI_SENSE_OTHER;
+    }
+}
+
+/**
  * atapi_translate
  *
  * Translate TD commands to ATAPI and issue them to the device
@@ -268,11 +343,7 @@ BYTE atapi_translate(APTR io_Data, ULONG lba, ULONG count, ULONG *io_Actual, str
     struct SCSICmd *cmd;
     if ((cmd = scsi_get_unit_cmd(unit)) == NULL) return TDERR_NoMem;
     struct SCSI_CDB_10 *cdb = (struct SCSI_CDB_10 *)cmd->scsi_Command;
-
-    UBYTE errorCode = 0;
-    UBYTE senseKey  = 0;
-    UBYTE asc       = 0;
-    UBYTE asq       = 0;
+    struct SCSI_FIXED_SENSE sense;
 
     if (count == 0) {
         scsi_release_unit_cmd(unit);
@@ -307,37 +378,34 @@ BYTE atapi_translate(APTR io_Data, ULONG lba, ULONG count, ULONG *io_Actual, str
             if (cmd->scsi_Status == 2) {
                 // Unit reported CHECK STATUS
                 // Request the sense data
-                if ((ret = atapi_request_sense(unit,&errorCode,&senseKey,&asc,&asq)) != 0) {
+                if ((ret = atapi_fetch_sense(unit,&sense)) != 0) {
                     // Got an error even trying to get the sense data :/
                     goto done;
                 }
-                switch (senseKey) {
-                    case 0x01:                       // Recovered error
+                switch (atapi_classify_sense(&sense,false)) {
+                    case ATAPI_SENSE_RECOVERED:
                         ret = 0;
                         goto done;
 
-                    case 0x02:                       // Unit not ready
-                        if (asc == 0x4) {            // Becoming ready
-                            ret = TDERR_DiskChanged;
-                            sleep_s(unit->itask->tr,1);   // Wait
-                            continue;                // and try again
-                        } else {
-                            ret = TDERR_DiskChanged; // No media
-                            atapi_update_presence(unit,false);
-                            goto done;
-                        }
+                    case ATAPI_SENSE_BECOMING_READY:
+                        ret = TDERR_DiskChanged;
+                        sleep_s(unit->itask->tr,1);   // Wait
+                        continue;                // and try again
 
-                    case 0x06:                       // Media changed or unit completed reset
-                        if (asc == 0x28) {           // Not ready to ready
-                            atapi_update_presence(unit,false);
-                            ret = TDERR_DiskChanged;
-                            goto done;
-                        } else {
-                            ret = err;
-                        }
+                    case ATAPI_SENSE_NOT_READY:
+                        ret = TDERR_DiskChanged; // No media
+                        goto done;
+
+                    case ATAPI_SENSE_MEDIA_CHANGED:
+                        unit->flags.mediaChangePending = true;
+                        ret = TDERR_DiskChanged;
+                        goto done;
+
+                    case ATAPI_SENSE_UNIT_ATTENTION:
+                        ret = err;
                         continue;                    // Try the command again
 
-                    case 0x07:                       // Disk is write protected
+                    case ATAPI_SENSE_WRITE_PROTECT:
                         ret = TDERR_WriteProt;
                         goto done;
 
@@ -356,8 +424,11 @@ BYTE atapi_translate(APTR io_Data, ULONG lba, ULONG count, ULONG *io_Actual, str
 
 done:
     Trace("atapi_packet returns %ld\n",ret);
-    scsi_release_unit_cmd(unit);
     *io_Actual = cmd->scsi_Actual;
+    scsi_release_unit_cmd(unit);
+
+    if (ret == TDERR_DiskChanged)
+        atapi_test_unit_ready(unit,true);
 
     return ret;
 }
@@ -602,12 +673,10 @@ BYTE atapi_test_unit_ready(struct IDEUnit *unit, bool immediate) {
     struct SCSICmd *cmd;
     if ((cmd = scsi_get_unit_cmd(unit)) == NULL) return TDERR_NoMem;
     struct SCSI_CDB_10 *cdb = (struct SCSI_CDB_10 *)cmd->scsi_Command;
-
-    UBYTE senseError = 0;
-    UBYTE senseKey = 0;
-    UBYTE asc = 0;
-    UBYTE asq = 0;
-    UBYTE ret = 0;
+    struct SCSI_FIXED_SENSE sense;
+    BYTE ret = 0;
+    bool media_changed = unit->flags.mediaChangePending;
+    bool definitive = false;
 
     static const int timeouts[4] = {1,2,4,8};
 
@@ -620,102 +689,54 @@ BYTE atapi_test_unit_ready(struct IDEUnit *unit, bool immediate) {
         cmd->scsi_Flags       = SCSIF_READ;
 
         ret = atapi_packet(cmd,unit);
-
         if (ret == 0) {
-          break;
-        } else {
-            if ((ret = atapi_request_sense(unit,&senseError,&senseKey,&asc,&asq)) == 0) {
-                Trace("SenseKey: %lx ASC: %lx ASQ: %lx\n",senseKey,asc,asq);
-                switch (senseKey) {
-                    case 0x02: // Not ready
-                        if (asc == 0x04 && asq != 0x02 && asq != 0x03) { // Becoming ready
-                            // The medium is becoming ready, wait a few seconds before checking again
-                            ret = TDERR_DiskChanged;
-                                if (!immediate)
-                                    if (try < 8) sleep_s(unit->itask->tr,timeouts[try/2]);
-                        } else { // Anything else - No medium/bad medium etc
-                            ret = TDERR_DiskChanged;
-                            goto done;
-                        }
-                        break;
-                    case 0x06: // Unit attention
-                        if (asc == 0x28) { // Medium became ready
-                            atapi_update_presence(unit,false);
-                            ret = TDERR_DiskChanged;
-                        } else {
-                            ret = TDERR_NotSpecified;
-                        }
-                        break;
-                    default:
-                        // Anything else, could be a timeout/bad phase etc
-                        // Reset the unit and try again
-                        //atapi_dev_reset(unit);
-                        ret = TDERR_NotSpecified;
-                        break;
-                }
-            } else {
-                atapi_dev_reset(unit);
+            definitive = true;
+            break;
+        }
+
+        if ((ret = atapi_fetch_sense(unit,&sense)) != 0) {
+            atapi_dev_reset(unit);
+            break;
+        }
+
+        Trace("SenseKey: %lx ASC: %lx ASQ: %lx\n",sense.senseKey & 0x0F,sense.asc,sense.asq);
+
+        switch (atapi_classify_sense(&sense,true)) {
+            case ATAPI_SENSE_BECOMING_READY:
+                // The medium is becoming ready, wait a few seconds before checking again
+                ret = TDERR_DiskChanged;
+                if (!immediate && try < 8)
+                    sleep_s(unit->itask->tr,timeouts[try/2]);
                 break;
-            }
+            case ATAPI_SENSE_NOT_READY:
+                // No medium/bad medium etc
+                ret = TDERR_DiskChanged;
+                definitive = true;
+                goto done;
+            case ATAPI_SENSE_MEDIA_CHANGED:
+                media_changed = true;
+                unit->flags.mediaChangePending = true;
+                ret = TDERR_DiskChanged;
+                break;
+            default:
+                // Other unit attention, recovered, write protect, timeout leftovers, etc
+                ret = TDERR_NotSpecified;
+                break;
         }
     }
+
+    // A becoming-ready timeout is a definitive "not ready to use" result
+    if (ret == TDERR_DiskChanged)
+        definitive = true;
 
 done:
     scsi_release_unit_cmd(unit);
 
     // Only update presence if definitively there or not, not transient errors
-    if (ret == TDERR_DiskChanged || ret == 0)
-        atapi_update_presence(unit,(ret == 0));
-    return ret;
-}
-
-/**
- * atapi_request_sense
- *
- * Request extended sense data from the ATAPI device
- *
- * @param unit Pointer to an IDEUnit struct
- * @param senseKey Pointer for the senseKey result
- * @param asc Pointer for the asc result
- * @param asq Pointer for the asq result
- * @return non-zero on error
-*/
-BYTE atapi_request_sense(struct IDEUnit *unit, UBYTE *errorCode, UBYTE *senseKey, UBYTE *asc, UBYTE *asq) {
-    struct ExecBase *SysBase = unit->SysBase;
-    struct SCSICmd *cmd;
-
-    if ((cmd = scsi_get_sense_cmd(unit)) == NULL) return TDERR_NoMem;
-
-    UBYTE *cdb = (UBYTE *)cmd->scsi_Command;
-
-    UBYTE *buf;
-
-    if ((buf = AllocMem(18,MEMF_CLEAR|MEMF_ANY)) == NULL) {
-        scsi_release_sense_cmd(unit);
-        return TDERR_NoMem;
+    if (definitive) {
+        atapi_reconcile_media(unit,(ret == 0),media_changed);
+        unit->flags.mediaChangePending = false;
     }
-
-    UBYTE ret;
-
-    cdb[0]                = SCSI_CMD_REQUEST_SENSE;
-    cdb[4]                = 18;
-    cmd->scsi_Command     = (UBYTE *)cdb;
-    cmd->scsi_CmdLength   = sizeof(struct SCSI_CDB_10);
-    cmd->scsi_Length      = 18;
-    cmd->scsi_Data        = (UWORD *)buf;
-    cmd->scsi_Flags       = SCSIF_READ;
-
-    ret = atapi_packet(cmd,unit);
-
-    Trace("ATAPI RS: Status %lx\n",ret);
-
-    *errorCode = buf[0];
-    *senseKey  = buf[2] & 0x0F;
-    *asc       = buf[12];
-    *asq       = buf[13];
-
-    if (buf) FreeMem(buf,18);
-    scsi_release_sense_cmd(unit);
     return ret;
 }
 
@@ -1113,7 +1134,7 @@ BYTE atapi_start_stop_unit(struct IDEUnit *unit, bool start, bool loej, bool imm
         } else if (sense.senseKey == 0x06) {
             if (sense.asc == 0x28) {
                 // Not ready to ready change, medium may have changed
-                atapi_update_presence(unit,false);
+                unit->flags.mediaChangePending = true;
                 ret = TDERR_DiskChanged;
             } else {
                 ret = TDERR_NotSpecified;
@@ -1165,22 +1186,30 @@ BYTE atapi_check_wp(struct IDEUnit *unit) {
 }
 
 /**
- * atapi_update_presence
+ * atapi_reconcile_media
  *
- * If the medium has changed state update the unit info, geometry etc
+ * Apply a definitive probe result to presence, geometry, and changeCount.
+ * mediumPresent means ready to use: TUR succeeded and geometry is valid.
+ *
+ * A 06/28 with a ready disc bumps changeCount even if mediumPresent stayed true.
+ * Otherwise insert and eject are the only edges that change presence.
+ *
  * @param unit Pointer to an IDEUnit struct
- * @param present Medium present
- * @returns bool true if changed
-*/
-bool atapi_update_presence(struct IDEUnit *unit, bool present) {
-    bool ret = false;
-    if (present && unit->flags.mediumPresent == false) {
+ * @param ready TUR succeeded
+ * @param media_changed A 06/28 unit attention was seen
+ */
+static void atapi_reconcile_media(struct IDEUnit *unit, bool ready, bool media_changed) {
+    // Important: If 06/28 sense indicated media_changed we need to bump changecount regardless of the previous state
+    if (ready && (media_changed || !unit->flags.mediumPresent)) {
         if (atapi_get_capacity(unit) == 0) {
             unit->changeCount++;
             unit->flags.mediumPresent = true;
+        } else {
+            ready = false;
         }
-        ret = true;
-    } else if (!present && unit->flags.mediumPresent == true) {
+    }
+    
+    if (!ready && unit->flags.mediumPresent == true) {
         unit->changeCount++;
         unit->flags.mediumPresent = false;
         unit->logicalSectors  = 0;
@@ -1189,9 +1218,7 @@ bool atapi_update_presence(struct IDEUnit *unit, bool present) {
         unit->cylinders       = 0;
         unit->heads           = 0;
         unit->sectorsPerTrack = 0;
-        ret = true;
     }
-    return ret;
 }
 
 /**

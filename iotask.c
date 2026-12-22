@@ -538,7 +538,8 @@ static void process_ioreq(struct IOTask *itask, struct IOStdReq *ioreq) {
             error   = 0;
             ioreq->io_Actual = 0;
             if (unit->flags.atapi) {
-                ioreq->io_Actual = (atapi_test_unit_ready(unit,true) != 0);
+                atapi_test_unit_ready(unit,true);
+                ioreq->io_Actual = unit->flags.mediumPresent ? 0 : 1;
                 break;
             }
             break;

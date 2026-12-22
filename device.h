@@ -105,6 +105,7 @@ struct IDEUnit {
         unsigned char lba48 : 1;
         unsigned char scsiCmdInUse : 1;
         unsigned char senseCmdInUse : 1;
+        unsigned char mediaChangePending : 1;
     } flags;
 };
 
