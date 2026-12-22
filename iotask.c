@@ -8,6 +8,7 @@
 #include <proto/exec.h>
 #include <string.h>
 #include <proto/expansion.h>
+#include <limits.h>
 
 #include "ata.h"
 #include "atapi.h"
@@ -96,6 +97,58 @@ static void delete_timer(struct ExecBase *SysBase, struct MsgPort *mp, struct ti
     if (mp) {
         L_DeletePort(mp);
     }
+}
+
+/**
+ * td_get_geometry
+ *
+ * Returns the geometry of a unit
+ *
+ * For ATAPI drives this calls atapi_test_unit_ready(), which updates the geometry when media becomes present
+ * This waits for the media if the drive reports that it is becoming ready, this is needed for CD Boot
+ *
+ * @param ioreq The IORequest
+ * @returns IO Error, TDERR_DiskChanged if no media is present
+ */
+static BYTE td_get_geometry(struct IOStdReq *ioreq) {
+    BYTE error = 0;
+
+    if (ioreq->io_Data == NULL || ((ULONG)ioreq->io_Data & 1))
+        return IOERR_BADADDRESS;
+
+    if (ioreq->io_Length < sizeof(struct DriveGeometry))
+        return IOERR_BADLENGTH;
+
+    struct DriveGeometry *geometry = (struct DriveGeometry *)ioreq->io_Data;
+    struct IDEUnit *unit = (struct IDEUnit *)ioreq->io_Unit;
+
+    if (unit->flags.atapi) {
+        if ((error = atapi_test_unit_ready(unit,false))) return error;
+    }
+
+    if (!unit->flags.mediumPresent) return TDERR_DiskChanged;
+
+    // Clear the geometry struct beforehand to make sure reserved / unused parts are zero
+    memset(geometry,0,sizeof(struct DriveGeometry));
+
+    if (unit->logicalSectors > ULONG_MAX) {
+        geometry->dg_TotalSectors = ULONG_MAX;
+    } else {
+        geometry->dg_TotalSectors = unit->logicalSectors;
+    }
+
+    geometry->dg_SectorSize   = unit->blockSize;
+    geometry->dg_Cylinders    = unit->cylinders;
+    geometry->dg_CylSectors   = (unit->sectorsPerTrack * unit->heads);
+    geometry->dg_Heads        = unit->heads;
+    geometry->dg_TrackSectors = unit->sectorsPerTrack;
+    geometry->dg_BufMemType   = MEMF_PUBLIC;
+    geometry->dg_DeviceType   = unit->deviceType;
+    geometry->dg_Flags        = (unit->flags.atapi) ? DGF_REMOVABLE : 0;
+
+    ioreq->io_Actual = sizeof(struct DriveGeometry);
+
+    return error;
 }
 
 /**
@@ -500,6 +553,10 @@ static void process_ioreq(struct IOTask *itask, struct IOStdReq *ioreq) {
                 }
             }
             ioreq->io_Actual = 0; // Not protected
+            break;
+
+        case TD_GETGEOMETRY:
+            error = td_get_geometry(ioreq);
             break;
 
         case ETD_READ:

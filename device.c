@@ -15,7 +15,6 @@
 
 #include <string.h>
 #include <stdio.h>
-#include <limits.h>
 
 #include "ata.h"
 #include "atapi.h"
@@ -629,52 +628,6 @@ exit:
     dev->lib.lib_OpenCnt--;
 }
 
-/**
- * td_get_geometry
- *
- * Returns the cached geometry of a unit, this does not access the drive
- *
- * For ATAPI drives the geometry is updated when the media presence changes, see atapi_update_presence()
- * This does not wait for the media to become ready, use CMD_START first if that is needed (i.e for CD Boot)
- *
- * @param ioreq The IORequest
- * @returns IO Error, TDERR_DiskChanged if no media is present
- */
-static BYTE td_get_geometry(struct IOStdReq *ioreq) {
-    if (ioreq->io_Data == NULL || ((ULONG)ioreq->io_Data & 1))
-        return IOERR_BADADDRESS;
-
-    if (ioreq->io_Length < sizeof(struct DriveGeometry))
-        return IOERR_BADLENGTH;
-
-    struct DriveGeometry *geometry = (struct DriveGeometry *)ioreq->io_Data;
-    struct IDEUnit *unit = (struct IDEUnit *)ioreq->io_Unit;
-
-    if (!unit->flags.mediumPresent) return TDERR_DiskChanged;
-
-    // Clear the geometry struct beforehand to make sure reserved / unused parts are zero
-    memset(geometry,0,sizeof(struct DriveGeometry));
-
-    if (unit->logicalSectors > ULONG_MAX) {
-        geometry->dg_TotalSectors = ULONG_MAX;
-    } else {
-        geometry->dg_TotalSectors = unit->logicalSectors;
-    }
-
-    geometry->dg_SectorSize   = unit->blockSize;
-    geometry->dg_Cylinders    = unit->cylinders;
-    geometry->dg_CylSectors   = (unit->sectorsPerTrack * unit->heads);
-    geometry->dg_Heads        = unit->heads;
-    geometry->dg_TrackSectors = unit->sectorsPerTrack;
-    geometry->dg_BufMemType   = MEMF_PUBLIC;
-    geometry->dg_DeviceType   = unit->deviceType;
-    geometry->dg_Flags        = (unit->flags.atapi) ? DGF_REMOVABLE : 0;
-
-    ioreq->io_Actual = sizeof(struct DriveGeometry);
-
-    return 0;
-}
-
 /*
  * device dependent close function
  * !!! CAUTION: This function runs in a forbidden state !!!
@@ -787,10 +740,6 @@ static void begin_io(struct DeviceBase *dev asm("a6"), struct IOStdReq *ioreq as
                 error            = 0;
                 break;
 
-            case TD_GETGEOMETRY:
-                error = td_get_geometry(ioreq);
-                break;
-
             case TD_REMOVE:
                 unit->changeInt = ioreq->io_Data;
                 error           = 0;
@@ -861,6 +810,7 @@ static void begin_io(struct DeviceBase *dev asm("a6"), struct IOStdReq *ioreq as
                 ioreq->io_Actual = 0; // Clear high offset for 32-bit commands
             case TD_CHANGESTATE:
             case TD_PROTSTATUS:
+            case TD_GETGEOMETRY:
             case TD_EJECT:
             case TD_READ64:
             case TD_WRITE64:
