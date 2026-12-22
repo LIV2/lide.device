@@ -641,8 +641,6 @@ exit:
  * @returns IO Error, TDERR_DiskChanged if no media is present
  */
 static BYTE td_get_geometry(struct IOStdReq *ioreq) {
-    BYTE error;
-
     if (ioreq->io_Data == NULL || ((ULONG)ioreq->io_Data & 1))
         return IOERR_BADADDRESS;
 
@@ -1157,6 +1155,28 @@ static struct Library * init(BPTR seg_list asm("a0"), ULONG cookie asm("d0"), BP
 
         if (!itask->mn_Node.mln_Succ) goto done;
 
+        struct IDEUnit *u;
+        ULONG numUnits = itask->dev->numUnits;
+        ULONG units[numUnits+1];
+        ULONG idx = 1;
+        units[0] = 0;
+
+        ObtainSemaphoreRead(&itask->dev->ulSem);
+
+        for (u = (struct IDEUnit *)itask->dev->units.mlh_Head;
+             u->mn_Node.mln_Succ != NULL;
+             u = (struct IDEUnit *)u->mn_Node.mln_Succ)
+        {
+            // If CDBoot is disabled don't even bother telling mounter about the drive
+            // This avoids needlessly spooling up the disc and reading it which adds a boot delay
+            if (u->deviceType == DG_CDROM && !CDBoot) continue;
+            if (idx > numUnits) break;
+            units[0] +=1;
+            units[idx++] = u->unitNum;
+        }
+
+        ReleaseSemaphore(&itask->dev->ulSem);
+
         struct MountStruct ms = {
             .deviceName        = mydev->lib.lib_Node.ln_Name,
             .creatorName       = mydev->lib.lib_Node.ln_Name,
@@ -1168,7 +1188,8 @@ static struct Library * init(BPTR seg_list asm("a0"), ULONG cookie asm("d0"), BP
             .configDev         = itask->cd,
             .hostId            = 255,
             .LoadFileSys       = LoadCDFS,
-            .LoadFileSysCtx    = (void *)&ctx
+            .LoadFileSysCtx    = (void *)&ctx,
+            .unitNum           = units
         };
 
         MountDrive(&ms);
