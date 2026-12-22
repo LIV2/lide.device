@@ -389,11 +389,7 @@ static void diskchange_check(struct IOTask *itask) {
     struct IOStdReq *intreq = NULL;
     bool present;
 
-    if (SysBase->LibNode.lib_Version >= 36) {
-        ObtainSemaphoreShared(&itask->dev->ulSem);
-    } else {
-        ObtainSemaphore(&itask->dev->ulSem);
-    }
+    ObtainSemaphoreRead(&itask->dev->ulSem);
 
     for (unit = (struct IDEUnit *)itask->dev->units.mlh_Head;
         unit->mn_Node.mln_Succ != NULL;

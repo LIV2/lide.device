@@ -217,11 +217,7 @@ static bool ioreq_is_valid(struct DeviceBase *dev, struct IORequest *ior) {
 
     struct IDEUnit *unit;
 
-    if (SysBase->LibNode.lib_Version >= 36) {
-        ObtainSemaphoreShared(&dev->ulSem);
-    } else {
-        ObtainSemaphore(&dev->ulSem);
-    }
+    ObtainSemaphoreRead(&dev->ulSem);
 
     for (unit = (struct IDEUnit *)dev->units.mlh_Head;
          unit->mn_Node.mln_Succ != NULL;
@@ -576,11 +572,7 @@ static void open(struct DeviceBase *dev asm("a6"), struct IORequest *ioreq asm("
         goto exit;
     }
 
-    if (SysBase->LibNode.lib_Version >= 36) {
-        ObtainSemaphoreShared(&dev->ulSem);
-    } else {
-        ObtainSemaphore(&dev->ulSem);
-    }
+    ObtainSemaphoreRead(&dev->ulSem);
 
     for (unit = (struct IDEUnit *)dev->units.mlh_Head;
          unit->mn_Node.mln_Succ != NULL;

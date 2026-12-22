@@ -173,4 +173,21 @@ struct LoadFSCtx {
 
 #define DEVICE_PRIORITY 10
 
+/**
+ * ObtainSemaphoreRead
+ *
+ * Obtain a semaphore for reading
+ * ObtainSemaphoreShared() needs Kickstart 2.0 (V36), so fall back to an exclusive lock on older versions
+ *
+ * Requires SysBase to be in scope
+ */
+#define ObtainSemaphoreRead(sem)                    \
+    do {                                            \
+        if (SysBase->LibNode.lib_Version >= 36) {   \
+            ObtainSemaphoreShared(sem);             \
+        } else {                                    \
+            ObtainSemaphore(sem);                   \
+        }                                           \
+    } while (0)
+
 #endif
