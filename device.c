@@ -712,7 +712,6 @@ const UWORD supported_commands[] =
     TD_CHANGENUM,
     TD_CHANGESTATE,
     TD_EJECT,
-    TD_GETDRIVETYPE,
     TD_GETGEOMETRY,
     TD_MOTOR,
     TD_PROTSTATUS,
@@ -782,11 +781,6 @@ static void begin_io(struct DeviceBase *dev asm("a6"), struct IOStdReq *ioreq as
 
             case TD_CHANGENUM:
                 ioreq->io_Actual = unit->changeCount;
-                error            = 0;
-                break;
-
-            case TD_GETDRIVETYPE:
-                ioreq->io_Actual = unit->deviceType;
                 error            = 0;
                 break;
 
