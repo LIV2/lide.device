@@ -124,6 +124,9 @@ static BYTE td_get_geometry(struct IOStdReq *ioreq) {
 
     if (unit->flags.atapi) {
         if ((error = atapi_test_unit_ready(unit,false))) return error;
+        if (!unit->flags.mediumPresent) return TDERR_DiskChanged;
+        // Ensure Geometry is fresh
+        if ((error = atapi_get_capacity(unit))) return error;
     }
 
     if (!unit->flags.mediumPresent) return TDERR_DiskChanged;
@@ -341,9 +344,9 @@ static BYTE init_units(struct IOTask *itask) {
             unit->flags.primary           = ((i%2) == 1) ? false : true;
             unit->openCount               = 0;
             unit->changeCount             = 1;
+            unit->lastChangeCount         = 1;
             unit->deviceType              = DG_DIRECT_ACCESS;
             unit->flags.mediumPresent     = false;
-            unit->flags.mediumPresentPrev = false;
             unit->flags.present           = false;
             unit->flags.atapi             = false;
             unit->flags.xferMultiple      = false;
@@ -440,7 +443,6 @@ static void diskchange_check(struct IOTask *itask) {
     struct ExecBase *SysBase = itask->SysBase;
     struct IDEUnit *unit;
     struct IOStdReq *intreq = NULL;
-    bool present;
 
     ObtainSemaphoreRead(&itask->dev->ulSem);
 
@@ -450,10 +452,9 @@ static void diskchange_check(struct IOTask *itask) {
     {
         if (unit->itask == itask && unit->flags.present && unit->flags.atapi) {
 
-            present = (atapi_test_unit_ready(unit,true) == 0) ? true : false;
+            atapi_test_unit_ready(unit,true);
 
-            if (present != unit->flags.mediumPresentPrev) {
-
+            if (unit->changeCount != unit->lastChangeCount) {
                 Forbid();
                 if (unit->changeInt != NULL)
                     Cause((struct Interrupt *)unit->changeInt); // TD_REMOVE
@@ -469,8 +470,7 @@ static void diskchange_check(struct IOTask *itask) {
                 Permit();
             }
 
-            unit->flags.mediumPresentPrev = present;
-
+            unit->lastChangeCount = unit->changeCount;
 
         }
     }

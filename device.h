@@ -86,6 +86,7 @@ struct IDEUnit {
     UBYTE last_error[7];
     UWORD openCount;
     UWORD changeCount;
+    UWORD lastChangeCount;
     UWORD heads;
     UWORD sectorsPerTrack;
     UWORD blockSize;
@@ -99,7 +100,6 @@ struct IDEUnit {
         unsigned char present : 1;
         unsigned char atapi : 1;
         unsigned char mediumPresent : 1;
-        unsigned char mediumPresentPrev : 1;
         unsigned char xferMultiple : 1;
         unsigned char lba : 1;
         unsigned char lba48 : 1;

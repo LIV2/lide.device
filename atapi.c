@@ -291,6 +291,7 @@ BYTE atapi_translate(APTR io_Data, ULONG lba, ULONG count, ULONG *io_Actual, str
         cmd->scsi_Actual      = 0;
         cmd->scsi_SenseData   = NULL;
         cmd->scsi_SenseLength = 0;
+        cmd->scsi_Status      = 0;
 
         cdb->operation = (direction == READ) ? SCSI_CMD_READ_10 : SCSI_CMD_WRITE_10;
         cdb->control   = 0;
@@ -327,7 +328,13 @@ BYTE atapi_translate(APTR io_Data, ULONG lba, ULONG count, ULONG *io_Actual, str
                         }
 
                     case 0x06:                       // Media changed or unit completed reset
-                        ret = err;
+                        if (asc == 0x28) {           // Not ready to ready
+                            atapi_update_presence(unit,false);
+                            ret = TDERR_DiskChanged;
+                            goto done;
+                        } else {
+                            ret = err;
+                        }
                         continue;                    // Try the command again
 
                     case 0x07:                       // Disk is write protected
@@ -633,7 +640,8 @@ BYTE atapi_test_unit_ready(struct IDEUnit *unit, bool immediate) {
                         break;
                     case 0x06: // Unit attention
                         if (asc == 0x28) { // Medium became ready
-                            ret = 0;
+                            atapi_update_presence(unit,false);
+                            ret = TDERR_DiskChanged;
                         } else {
                             ret = TDERR_NotSpecified;
                         }
@@ -742,12 +750,6 @@ BYTE atapi_get_capacity(struct IDEUnit *unit) {
     cmd->scsi_Length    = 8;
     cmd->scsi_SenseData = NULL;
 
-    unit->cylinders       = 0;
-    unit->heads           = 0;
-    unit->sectorsPerTrack = 0;
-    unit->logicalSectors  = 0;
-    unit->blockShift      = 0;
-
     for (int retry = 3; retry > 0; retry--) {
         if ((ret = atapi_packet(cmd,unit)) == 0) {
             if (cmd->scsi_Actual < sizeof(capacity) || capacity.blockSize == 0) {
@@ -760,6 +762,7 @@ BYTE atapi_get_capacity(struct IDEUnit *unit) {
             unit->heads           = 1;
             unit->sectorsPerTrack = 1;
 
+            unit->blockShift = 0;
             while ((unit->blockSize >> unit->blockShift) > 1) {
                 unit->blockShift++;
             }
@@ -1095,21 +1098,32 @@ BYTE atapi_start_stop_unit(struct IDEUnit *unit, bool start, bool loej, bool imm
     cdb[1] = (immediate) ? 1 : 0;
     cdb[4] = operation;
 
-    ret = atapi_packet(&cmd,unit);
+    for (int try = 0; try < 3; try++) {
+        cmd.scsi_Status = 0;
+        ret = atapi_packet(&cmd,unit);
+    
+        if (cmd.scsi_Status != 0x02) break;
 
-    if (cmd.scsi_Status == 0x02) {
         if (sense.senseKey == 0x02) {
             if (sense.asc == 0x04) {
                 ret = 0; // Becoming ready
             } else {
                 ret = TDERR_DiskChanged;
             }
-        } else if (sense.senseKey == 0x06 && sense.asc == 0x28) {
-            // Not ready to ready change, medium may have changed
-            ret = 0;
+        } else if (sense.senseKey == 0x06) {
+            if (sense.asc == 0x28) {
+                // Not ready to ready change, medium may have changed
+                atapi_update_presence(unit,false);
+                ret = TDERR_DiskChanged;
+            } else {
+                ret = TDERR_NotSpecified;
+            }
+            continue;
         } else {
             ret = TDERR_NotSpecified;
         }
+        break;
+
     }
 
     // If start but not loading (i.e CMD_START) wait for the media to become ready
