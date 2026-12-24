@@ -2,6 +2,7 @@ PROJECT=lide.device
 BUILDDIR=build
 ROM=$(BUILDDIR)/lide.rom
 VERSION ?= $(shell { git describe --tags --dirty 2>/dev/null || echo 40.0; } | sed -E 's/^[[:alnum:]]+-//')
+VERSION := $(VERSION)
 TARGET=lide.device
 
 ODFS_VERSION=0.9.0
@@ -15,7 +16,7 @@ GREEN = \033[0;32m
 WHITE = \033[1;37m
 NC    = \033[0m
 
-GIT_REF_NAME = $(shell git branch --show-current)
+GIT_REF_NAME := $(shell git branch --show-current)
 GIT_REF := "$(GIT_REF_NAME)-$(shell git rev-parse --short HEAD)"
 BUILD_DATE := $(shell date  +"%d.%m.%Y")
 
@@ -34,8 +35,8 @@ AS=m68k-amigaos-as
 
 ifneq ($(VERSION),)
 DISK=lide-update-$(VERSION).adf
-DEVICE_VERSION=$(shell echo $(VERSION) | awk -F'-' '{split($$1,a,".");print a[1]}')
-DEVICE_REVISION=$(shell echo $(VERSION) | awk -F'-' '{split($$1,a,".");print a[2]}')
+DEVICE_VERSION:=$(shell echo $(VERSION) | awk -F'-' '{split($$1,a,".");print a[1]}')
+DEVICE_REVISION:=$(shell echo $(VERSION) | awk -F'-' '{split($$1,a,".");print a[2]}')
 CFLAGS+=-DDEVICE_VERSION=$(DEVICE_VERSION) -DDEVICE_REVISION=$(DEVICE_REVISION)
 
 export DEVICE_REVISION
