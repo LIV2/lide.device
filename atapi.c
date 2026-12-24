@@ -458,6 +458,7 @@ BYTE atapi_packet(struct SCSICmd *cmd, struct IDEUnit *unit) {
     UWORD data;
     ULONG busy_wait;
     bool busy_useTimer;
+    cmd->scsi_Status = 0;
 
     Trace("Length: %ld\n",cmd->scsi_Length);
     volatile UBYTE *status = unit->drive.status_command;
