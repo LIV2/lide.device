@@ -288,13 +288,19 @@ static BOOL readblock(UBYTE *buf, ULONG block, ULONG id, struct MountData *md)
 	if (md->slowSpinup)
 		max_retries = 15;
 
-	request->iotd_Req.io_Command = CMD_READ;
-	request->iotd_Req.io_Offset = block * md->blocksize;
+	uint64_t offset = (uint64_t)block * md->blocksize;
+	ULONG high = (ULONG)(offset >> 32);
+	request->iotd_Req.io_Command = high ? TD_READ64 : CMD_READ;
+	request->iotd_Req.io_Offset = (ULONG)offset;
 	request->iotd_Req.io_Data = buf;
 	request->iotd_Req.io_Length = md->blocksize;
 	for (i = 0; i < max_retries; i++) {
+		/* TD_READ64 consumes the high offset here and returns a byte count. */
+		request->iotd_Req.io_Actual = high;
 		LONG err = DoIO((struct IORequest*)request);
 		if (!err) {
+			if (request->iotd_Req.io_Actual != (ULONG)md->blocksize)
+				return FALSE;
 			break;
 		}
 #ifdef A4091
