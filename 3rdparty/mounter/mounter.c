@@ -1318,35 +1318,14 @@ static LONG ScanCDROM(struct MountData *md)
 
 #ifdef DISKLABELS
 
-static void
-lba2chs(ULONG start, ULONG end, ULONG max_lba, ULONG *cs_p, ULONG *ce_p, ULONG *h_p, ULONG *s_p)
-{
-    ULONG cs = start >> 1;
-    ULONG ce = end >> 1;
-    ULONG cm = max_lba >> 1;
-    ULONG h = 2;
-    ULONG s = 1;
-    while ((cm >= 10000) && (s < 32)) {
-        cm >>= 2;
-        cs >>= 2;
-        ce >>= 2;
-        h <<= 1;
-        s <<= 1;
-    }
-    *cs_p = cs;
-    *ce_p = ce;
-    *h_p = h;
-    *s_p = s;
-}
-
-static LONG register_legacy(struct MountData *md, UBYTE bootable, UBYTE type, ULONG pstart, ULONG plen, ULONG max_lba)
+static LONG register_legacy(struct MountData *md, UBYTE bootable, UBYTE type, ULONG pstart, ULONG plen)
 {
 	struct FileSysEntry *fse=NULL;
 	char dosName[] = "MS0";
 	static unsigned int cnt = 0;
 	LONG bootPri;
-	ULONG pend = pstart + plen - 1;
-	ULONG cs,ce,h,s;
+	if (!plen || plen - 1 > 0xffffffffUL - pstart)
+		return -1;
 
 	if (cnt > 9) {
 		printf("Error: Too many partitions, skipping MS%d\n", cnt);
@@ -1361,11 +1340,6 @@ static LONG register_legacy(struct MountData *md, UBYTE bootable, UBYTE type, UL
 
 	bootPri = bootable ? 0 : -1;
 
-	lba2chs(pstart,pend, max_lba, &cs, &ce, & h, &s);
-
-	printf("register_legacy: %d - %d  (%d/%d/%d - %d/%d/%d)\n",
-			pstart, pend, cs,h,s,ce,h,s);
-
 	fse=find_filesystem(0x46415401, 0, md);
 	if (!fse) {
 		printf("Could not load filesystem\n");
@@ -1379,13 +1353,13 @@ static LONG register_legacy(struct MountData *md, UBYTE bootable, UBYTE type, UL
 	pp.dosname              = dosName;
 	pp.execname             = md->devicename;
 	pp.unitnum              = md->unitnum;
-	pp.de.de_TableSize      = sizeof(struct DosEnvec);
-	pp.de.de_SizeBlock      = 512 >> 2;
-	pp.de.de_Surfaces       = h;
+	pp.de.de_TableSize      = DE_DOSTYPE;
+	pp.de.de_SizeBlock      = md->blocksize / sizeof(ULONG);
+	pp.de.de_Surfaces       = 1;
 	pp.de.de_SectorPerBlock = 1;
-	pp.de.de_BlocksPerTrack = s;
-	pp.de.de_LowCyl         = cs;
-	pp.de.de_HighCyl        = ce;
+	pp.de.de_BlocksPerTrack = 1;
+	pp.de.de_LowCyl         = pstart;
+	pp.de.de_HighCyl        = pstart + (plen - 1);
 	pp.de.de_NumBuffers     = 5;
 	pp.de.de_BufMemType     = MEMF_ANY|MEMF_CLEAR;
 	pp.de.de_MaxTransfer    = 0x100000;
@@ -1402,7 +1376,9 @@ static LONG register_legacy(struct MountData *md, UBYTE bootable, UBYTE type, UL
 
 	ProcessPatchFlags(node, fse);
 
-	AddBootNode(bootPri, ADNF_STARTPROC, node, md->configDev);
+	if (!AddBootNode(bootPri, ADNF_STARTPROC, node, md->configDev))
+		return -1;
+	md->ret++;
 	cnt++;
 
 	return 1;
@@ -1410,78 +1386,59 @@ static LONG register_legacy(struct MountData *md, UBYTE bootable, UBYTE type, UL
 
 #define MAX_EXTENDED_PARTITIONS 16
 
-unsigned long parse_extended(struct MountData *md, int extended, unsigned long start, unsigned long max_lba)
+static BOOL is_extended(UBYTE type)
 {
-	struct mbr *mbr = (struct mbr *)md->buf;
-	unsigned long new_start;
+	return type == 0x05 || type == 0x0f || type == 0x85;
+}
 
-	if (extended > 4 + MAX_EXTENDED_PARTITIONS) {
-		printf("Warning: Extended partition limit (%d) reached\n",
-		       MAX_EXTENDED_PARTITIONS);
-		return 0;
+static void parse_extended(struct MountData *md, ULONG base, ULONG length)
+{
+	const struct mbr *ebr = (const void *)md->buf;
+	ULONG relative = 0;
+	for (unsigned i = 0; i < MAX_EXTENDED_PARTITIONS; i++) {
+		if (relative >= length || relative > 0xffffffffUL - base ||
+		    !readblock(md->buf, base + relative, 0xffffffff, md) ||
+		    ebr->sig[0] != 0x55 || ebr->sig[1] != 0xaa)
+			break;
+
+		const struct mbr_partition *part = &ebr->part[0];
+		ULONG offset = __bswap32(part->f_lba);
+		ULONG count = __bswap32(part->num_sect);
+		ULONG remaining = length - relative;
+		if (part->type && offset && offset < remaining && count <= remaining - offset)
+			register_legacy(md, part->status & 0x80, part->type,
+					base + relative + offset, count);
+
+		/* Data is relative to this EBR. Links are relative to the first EBR. */
+		ULONG next = __bswap32(ebr->part[1].f_lba);
+		if (!is_extended(ebr->part[1].type) || !next || next == relative)
+			break;
+		relative = next;
 	}
-
-	printf("   %2d   ", extended++);
-	printf("%c   %02x %8lx %8lx\n", mbr->part[0].status & 0x80 ? '*':' ',
-			mbr->part[0].type,
-			start + __bswap32(mbr->part[0].f_lba),
-			(unsigned long)__bswap32(mbr->part[0].num_sect));
-
-	register_legacy(md, mbr->part[0].status & 0x80, mbr->part[0].type,
-			start + __bswap32(mbr->part[0].f_lba),
-			__bswap32(mbr->part[0].num_sect), max_lba);
-
-	new_start = __bswap32(mbr->part[1].f_lba);
-
-	if (mbr->part[1].type == 5) {
-		readblock(md->buf, start + new_start, 0xffffffff, md);
-		parse_extended(md, extended, start + new_start, max_lba);
-	}
-
-	return 0;
 }
 
 static LONG ParseMBR(UBYTE *buf, struct MountData *md)
 {
-	int extended = 5;
-	ULONG max_lba = 0;
-
-	struct mbr *mbr = (struct mbr *)buf;
-	struct mbr_partition part[4];
-	int i;
-	// copy because we might overwrite our buffer
-	// with an extended partition
-	for (i=0;i<4;i++) {
-		part[i] = mbr->part[i];
-		if ((__bswap32(mbr->part[i].f_lba) + __bswap32(mbr->part[i].num_sect)) > max_lba)
-			max_lba = __bswap32(mbr->part[i].f_lba) + __bswap32(mbr->part[i].num_sect);
-	}
-
-	printf(" Part Boot Type   Start   Length\n");
-	for (i=0;i<4;i++) {
-		if (!part[i].f_lba) {
+	struct mbr *mbr = (void *)buf;
+	struct mbr_partition slots[4];
+	/* An extended partition reuses the sector buffer. */
+	copymem(slots, mbr->part, sizeof(slots));
+	for (unsigned i = 0; i < 4; i++) {
+		struct mbr_partition *p = &slots[i];
+		ULONG first = __bswap32(p->f_lba);
+		ULONG count = __bswap32(p->num_sect);
+		if (!p->type || p->type == 0xee || !first || !count ||
+		    count - 1 > 0xffffffffUL - first)
 			continue;
-		}
-		printf("   %2d   ", i+1);
-		printf("%c   %02x %8x %8x\n", part[i].status & 0x80 ? '*':' ',
-			part[i].type,
-			__bswap32(part[i].f_lba),
-			__bswap32(part[i].num_sect));
-
-		if (part[i].type == 5) {
-			readblock(md->buf, __bswap32(part[i].f_lba), 0xffffffff, md);
-			parse_extended(md, extended, __bswap32(part[i].f_lba), max_lba);
-		} else {
-			register_legacy(md, part[i].status & 0x80, part[i].type,
-					__bswap32(part[i].f_lba),
-					__bswap32(part[i].num_sect), max_lba);
-		}
+		if (is_extended(p->type))
+			parse_extended(md, first, count);
+		else
+			register_legacy(md, p->status & 0x80, p->type, first, count);
 	}
-
 	return md->ret;
 }
 
-static void print_guid(GUID *x)
+static void print_guid(const GUID *x)
 {
 	(void)x; // In case we turned debugging off.
 
@@ -1497,62 +1454,56 @@ static void print_guid(GUID *x)
 
 // Microsoft Basic Data Partition GUID (used for FAT and NTFS)
 // EBD0A0A2-B9E5-4433-87C0-68B6B72699C7
-static const GUID GUID_BASIC_DATA = {{
-	{ 0xEBD0A0A2, 0xB9E5, 0x4433, 0x87, 0xC0,
-	  { 0x68, 0xB6, 0xB7, 0x26, 0x99, 0xC7 } }
-}};
-
-static int guid_equal(const GUID *a, const GUID *b)
-{
-	return memcmp(a->u.raw, b->u.raw, 16) == 0;
-}
+/* Initializers use the printed EFI fields; encode the first three for the
+ * little-endian disk format on 68k. The remaining eight bytes keep their order. */
+#define GPT_GUID(low, mid, high, seq_hi, seq_lo, ...) { .u.UUID = { \
+	__builtin_bswap32(low), __builtin_bswap16(mid), __builtin_bswap16(high), \
+	seq_hi, seq_lo, { __VA_ARGS__ } } }
+static const GUID GUID_BASIC_DATA = GPT_GUID(0xEBD0A0A2, 0xB9E5, 0x4433,
+	0x87, 0xC0, 0x68, 0xB6, 0xB7, 0x26, 0x99, 0xC7);
 
 static LONG ParseGPT(UBYTE *buf, struct MountData *md)
 {
-	struct gpt *gpt=(struct gpt *)buf;
-	uint64_t max_lba = __bswap64(gpt->last_usable_lba);
-	uint64_t pstart = __bswap64(gpt->entries_lba);
-	int numparts = __bswap32(gpt->number_of_entries);
-	int psize = __bswap32(gpt->size_of_entry);
-	int i, pos = 0;
+	const struct gpt *gpt = (const void *)buf;
+	uint64_t table = __bswap64(gpt->entries_lba);
+	uint64_t firstUsable = __bswap64(gpt->first_usable_lba);
+	uint64_t lastUsable = __bswap64(gpt->last_usable_lba);
+	ULONG count = __bswap32(gpt->number_of_entries);
+	ULONG size = __bswap32(gpt->size_of_entry);
+	ULONG sector = md->blocksize;
 
-	printf(" part start at: %lld\n", pstart);
-	printf(" Number of partitions: %d\n", numparts);
-	printf(" size of entry: %d\n", psize);
+	if (!count || size < sizeof(struct gpt_partition) || size > sector ||
+	    sector % size || table < 2 || table >= firstUsable || lastUsable < firstUsable)
+		return md->ret;
 
-	for (i = 0; i < numparts; i++) {
-		if (i % 4 == 0) {
+	ULONG perSector = sector / size;
+	ULONG lastSector = (count - 1) / perSector;
+	if (table > 0xffffffffUL - lastSector || lastSector >= firstUsable - table)
+		return md->ret;
+
+	ULONG pos = 0;
+	for (ULONG i = 0; i < count; i++) {
+		if (!pos && !readblock(buf, (ULONG)table++, 0xffffffff, md))
+			break;
+		const struct gpt_partition *p = (const void *)(buf + pos * size);
+		if (++pos == perSector)
 			pos = 0;
-			readblock(md->buf, pstart++, 0xffffffff, md);
-		}
-		struct gpt_partition *gpt_par = (struct gpt_partition *)(md->buf + (pos * psize));
-		pos++;
-
-		/* skip empty partitions */
-		if (gpt_par->first_lba == 0 && gpt_par->last_lba == 0)
+		if (memcmp(&p->partition_type, &GUID_BASIC_DATA, sizeof(GUID)) != 0)
 			continue;
-
-		uint64_t first_lba = __bswap64(gpt_par->first_lba);
-		uint64_t last_lba = __bswap64(gpt_par->last_lba);
-
-		printf("%d. %8llx - %8llx ", i, first_lba, last_lba);
-		print_guid(&gpt_par->partition_type);
-		printf("\n");
-
-		if (guid_equal(&gpt_par->partition_type, &GUID_BASIC_DATA)) {
-			register_legacy(md, 0, 0, (ULONG)first_lba,
-					(ULONG)(last_lba - first_lba + 1),
-					(ULONG)max_lba);
-		} else {
-			printf("   Skipping non-FAT partition type\n");
-		}
+		uint64_t first = __bswap64(p->first_lba);
+		uint64_t last = __bswap64(p->last_lba);
+		if (first < firstUsable || last > lastUsable || last < first || last > 0xffffffffUL)
+			continue;
+		print_guid(&p->partition_type);
+		register_legacy(md, 0, 0, (ULONG)first, (ULONG)(last - first + 1));
 	}
-
 	return md->ret;
 }
 
 static LONG ScanMBR(struct MountData *md)
 {
+	if (md->blocksize < 512)
+		return -1;
 	LONG ret = -1;
 	if (readblock(md->buf, 1, 0xffffffff, md)) {
 		struct gpt *gpt = (struct gpt *)md->buf;
