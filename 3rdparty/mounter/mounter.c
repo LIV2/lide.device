@@ -46,6 +46,7 @@
 #include <dos/dosextens.h>
 #include <dos/doshunks.h>
 
+#include <stddef.h>
 #include <string.h>
 #include <stdio.h>
 #include <stdbool.h>
@@ -97,7 +98,7 @@
 #define printf(...)
 #endif
 #define MAX_BLOCKSIZE 4096
-#define LSEG_DATASIZE (512 / 4 - 5)
+#define LSEG_HEADER_LONGS (offsetof(struct LoadSegBlock, lsb_LoadData) / sizeof(ULONG))
 
 #if NO_CONFIGDEV
 extern UBYTE entrypoint, entrypoint_end;
@@ -345,7 +346,7 @@ static BOOL lseg_read_longs(struct MountData *md, ULONG longs, ULONG *data)
 	md->lseghasword = FALSE;
 	while (longs > cnt) {
 		if (md->lseglongs > 0) {
-			data[cnt] = md->lsegbuf->lsb_LoadData[md->lsegoffset];
+			data[cnt] = ((ULONG *)(void *)md->lsegbuf)[LSEG_HEADER_LONGS + md->lsegoffset];
 			md->lsegoffset++;
 			md->lseglongs--;
 			cnt++;
@@ -361,7 +362,10 @@ static BOOL lseg_read_longs(struct MountData *md, ULONG longs, ULONG *data)
 			if (!readblock((UBYTE*)md->lsegbuf, md->lsegblock, IDNAME_LOADSEG, md)) {
 				return FALSE;
 			}
-			md->lseglongs = LSEG_DATASIZE;
+			/* readblock() checked SummedLongs against the sector size. */
+			if (md->lsegbuf->lsb_SummedLongs <= LSEG_HEADER_LONGS)
+				return FALSE;
+			md->lseglongs = md->lsegbuf->lsb_SummedLongs - LSEG_HEADER_LONGS;
 			md->lsegoffset = 0;
 			dbg_lseg("lseg_read_long lseg block %"PRId32" loaded, next %"PRId32"\n", md->lsegblock, md->lsegbuf->lsb_Next);
 			md->lsegblock = md->lsegbuf->lsb_Next;
@@ -372,18 +376,9 @@ static BOOL lseg_read_longs(struct MountData *md, ULONG longs, ULONG *data)
 // Read single long from LSEG blocks
 static BOOL lseg_read_long(struct MountData *md, ULONG *data)
 {
-	BOOL v;
-	if (md->lseghasword) {
-		ULONG temp = 0;
-		v = lseg_read_longs(md, 1, &temp);
-		*data = (md->lsegwordbuf << 16) | (temp >> 16);
-		md->lsegwordbuf = (UWORD)temp;
-		md->lseghasword = TRUE;
-	} else {
-		v = lseg_read_longs(md, 1, data);
-	}
-	dbg_lseg("lseg_read_long %08"PRIx32"\n", *data);
-	return v;
+	/* Longword records start on a long boundary. A spare word after a
+	 * short relocation record is its alignment padding. */
+	return lseg_read_longs(md, 1, data);
 }
 // Read single word from LSEG blocks
 // Internally reads long and buffers second word.
@@ -402,7 +397,8 @@ static BOOL lseg_read_word(struct MountData *md, ULONG *data)
 		md->lsegwordbuf = (UWORD)temp;
 		*data = temp >> 16;
 	}
-	dbg("lseg_read_word 1/2 %08"PRIx32"\n", *data);
+	if (v)
+		dbg("lseg_read_word 1/2 %08"PRIx32"\n", *data);
 	return v;
 }
 
@@ -420,7 +416,7 @@ static APTR fsrelocate(struct MountData *md)
 	struct RelocHunk *relocHunks;
 	LONG firstHunk, lastHunk;
 	ULONG totalHunks;
-	UWORD hunkCnt;
+	ULONG hunkCnt;
 	WORD ret = 0;
 	APTR firstProcessedHunk = NULL;
 
@@ -454,7 +450,9 @@ static APTR fsrelocate(struct MountData *md)
 	if (firstHunk < 0 || lastHunk < 0 || firstHunk > lastHunk) {
 		return NULL;
 	}
-	totalHunks = lastHunk - firstHunk + 1;
+	totalHunks = (ULONG)lastHunk - (ULONG)firstHunk + 1;
+	if (totalHunks > 0xffffffffUL / sizeof(struct RelocHunk))
+		return NULL;
 	dbg("first hunk %"PRId32", last hunk %"PRId32"\n", firstHunk, lastHunk);
 	relocHunks = AllocMem(totalHunks * sizeof(struct RelocHunk), MEMF_CLEAR);
 	if (!relocHunks) {
@@ -479,6 +477,8 @@ static APTR fsrelocate(struct MountData *md)
 			memoryFlags |= MEMF_CHIP;
 		}
 		hunkHeadSize &= ~(HUNKF_CHIP | HUNKF_FAST);
+		if (hunkHeadSize > 0xffffffffUL / sizeof(ULONG) - 2)
+			goto end;
 		rh->hunkSize = hunkHeadSize;
 		rh->hunkData = AllocMem((hunkHeadSize + 2) * sizeof(ULONG), memoryFlags | MEMF_CLEAR);
 		if (!rh->hunkData) {
@@ -536,19 +536,22 @@ static APTR fsrelocate(struct MountData *md)
 			break;
 			case HUNK_RELOC32:
 			case HUNK_RELOC32SHORT:
+			case HUNK_DREL32: /* short relocation in a load file */
 			{
 				ULONG relocCnt, relocHunk;
+				BOOL (*read_value)(struct MountData *, ULONG *) =
+					hunkType == HUNK_RELOC32 ? lseg_read_long : lseg_read_word;
 				if (rh == NULL) {
 					goto end;
 				}
 				for (;;) {
-					if (!lseg_read_long(md, &relocCnt)) {
+					if (!read_value(md, &relocCnt)) {
 						goto end;
 					}
 					if (!relocCnt) {
 						break;
 					}
-					if (!lseg_read_long(md, &relocHunk)) {
+					if (!read_value(md, &relocHunk)) {
 						goto end;
 					}
 					relocHunk -= firstHunk;
@@ -559,16 +562,9 @@ static APTR fsrelocate(struct MountData *md)
 					struct RelocHunk *rhr = &relocHunks[relocHunk];
 					while (relocCnt != 0) {
 						ULONG relocOffset;
-						if (hunkType == HUNK_RELOC32SHORT) {
-							if (!lseg_read_word(md, &relocOffset)) {
-								goto end;
-							}
-						} else {
-							if (!lseg_read_long(md, &relocOffset)) {
-								goto end;
-							}
-						}
-						if (relocOffset > (rh->hunkSize - 1) * sizeof(ULONG)) {
+						if (!read_value(md, &relocOffset))
+							goto end;
+						if (!rh->hunkSize || relocOffset > (rh->hunkSize - 1) * sizeof(ULONG)) {
 							goto end;
 						}
 						UBYTE *hData = (UBYTE*)rh->hunkData + relocOffset;
