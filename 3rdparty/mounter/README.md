@@ -133,6 +133,9 @@ The logical flow of the `MountDrive` function is as follows:
 	    ignored.
 
 4.  **Partition Processing**:
+    * An RDB scan follows up to 128 distinct PART blocks and up to 64
+      distinct FSHD blocks per filesystem lookup. A repeated block ends
+      that walk. Partitions without a usable cylinder range are skipped.
     * Call the appropriate parsing function (`ParseRDSK`, `ParseGPT`,
       `ParseMBR`).
     * These functions iterate through partition entries.

@@ -104,6 +104,9 @@ extern UBYTE entrypoint, entrypoint_end;
 extern UBYTE bootblock, bootblock_end;
 #endif
 
+#define MAX_PART_BLOCKS 128
+#define MAX_FSHD_BLOCKS 64
+
 struct MountData
 {
 	struct ExecBase *SysBase;
@@ -116,6 +119,9 @@ struct MountData
 	const UBYTE *creator;
 	const UBYTE *devicename;
 
+	/* PART and FSHD walks nest, so each owns its visit history. */
+	ULONG partBlocks[MAX_PART_BLOCKS];
+	ULONG fshdBlocks[MAX_FSHD_BLOCKS];
 	ULONG lsegblock;
 	ULONG lseglongs;
 	ULONG lsegoffset;
@@ -740,16 +746,26 @@ static void FSHDAdd(struct FileSysEntry *fse, struct MountData *md)
 	}
 }
 
+/* Stop at the end marker, a repeated block, or the traversal budget. */
+static BOOL visit_block(ULONG block, ULONG *seen, unsigned count, unsigned limit)
+{
+	if (block == 0xffffffff || count >= limit)
+		return FALSE;
+	for (unsigned i = 0; i < count; i++) {
+		if (seen[i] == block)
+			return FALSE;
+	}
+	seen[count] = block;
+	return TRUE;
+}
+
 // Parse FileSystem Header Blocks, load and relocate filesystem if needed.
 static struct FileSysEntry *ParseFSHD(UBYTE *buf, ULONG block, ULONG dostype, struct MountData *md)
 {
 	struct FileSysHeaderBlock *fshb = (void *)buf;
 	struct FileSysEntry *fse = NULL;
 
-	for (;;) {
-		if (block == 0xffffffff) {
-			break;
-		}
+	for (unsigned i = 0; visit_block(block, md->fshdBlocks, i, MAX_FSHD_BLOCKS); i++) {
 		if (!readblock(buf, block, IDNAME_FILESYSHEADER, md)) {
 			break;
 		}
@@ -996,6 +1012,11 @@ static ULONG ParsePART(UBYTE *buf, ULONG block, ULONG filesysblock, struct Mount
 	dbg("PART found, block %"PRIu32"\n", block);
 	nextpartblock = part->pb_Next;
 	if (!(part->pb_Flags & PBFF_NOMOUNT)) {
+		const ULONG *env = (const ULONG *)part->pb_Environment;
+		if (env[DE_TABLESIZE] < DE_UPPERCYL || !env[DE_SIZEBLOCK] ||
+		    !env[DE_NUMHEADS] || !env[DE_BLKSPERTRACK] ||
+		    env[DE_UPPERCYL] < env[DE_LOWCYL])
+			return nextpartblock;
 		struct ParameterPacket *pp = AllocMem(sizeof(struct ParameterPacket), MEMF_PUBLIC | MEMF_CLEAR);
 		if (pp) {
 			UBYTE len;
@@ -1040,10 +1061,7 @@ static LONG ParseRDSK(UBYTE *buf, struct MountData *md)
 	ULONG partblock = rdb->rdb_PartitionList;
 	ULONG filesysblock = rdb->rdb_FileSysHeaderList;
 	ULONG flags = rdb->rdb_Flags;
-	for (;;) {
-		if (partblock == 0xffffffff) {
-			break;
-		}
+	for (unsigned i = 0; visit_block(partblock, md->partBlocks, i, MAX_PART_BLOCKS); i++) {
 		partblock = ParsePART(buf, partblock, filesysblock, md);
 	}
 
