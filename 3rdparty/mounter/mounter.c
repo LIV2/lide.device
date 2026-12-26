@@ -485,8 +485,9 @@ static APTR fsrelocate(struct MountData *md)
 			goto end;
 		}
 		dbg("hunk %"PRId32": ptr %p, size %"PRId32", memory flags %08"PRIx32"\n", hunkCnt + firstHunk, rh->hunkData, hunkHeadSize, memoryFlags);
-		rh->hunkData[0] = rh->hunkSize + 2;
-		rh->hunkData[1] = MKBADDR(prevChunk);
+		rh->hunkData[0] = (rh->hunkSize + 2) * sizeof(ULONG);
+		if (prevChunk)
+			*prevChunk = MKBADDR(&rh->hunkData[1]);
 		prevChunk = &rh->hunkData[1];
 		rh->hunkData += 2;
 
@@ -623,6 +624,17 @@ end:
 	return firstProcessedHunk;
 }
 
+/* The caller holds Forbid() while examining the resource. */
+static struct FileSysEntry *lookup_entry(struct FileSysResource *fsr, ULONG dostype)
+{
+	for (struct Node *n = fsr->fsr_FileSysEntries.lh_Head; n->ln_Succ; n = n->ln_Succ) {
+		struct FileSysEntry *fse = (struct FileSysEntry *)n;
+		if (fse->fse_DosType == dostype)
+			return fse;
+	}
+	return NULL;
+}
+
 // Scan FileSystem.resource, create new if it is not found or existing entry has older version number.
 static struct FileSysEntry *FSHDProcess(struct FileSysHeaderBlock *fshb, ULONG dostype, ULONG version, BOOL newOnly, struct MountData *md)
 {
@@ -651,19 +663,7 @@ static struct FileSysEntry *FSHDProcess(struct FileSysHeaderBlock *fshb, ULONG d
 	}
 
 	if (fsr) {
-		struct Node *node;
-		struct FileSysEntry *found_existing_fse = NULL;
-
-		// Correctly iterate through the list to find if an entry for 'dostype' already exists
-		for (node = fsr->fsr_FileSysEntries.lh_Head;
-			 node->ln_Succ != NULL; // Standard AmigaOS list traversal: loop while node is not the tail sentinel
-			 node = node->ln_Succ) {
-			struct FileSysEntry *current_entry = (struct FileSysEntry *)node;
-			if (current_entry->fse_DosType == dostype) {
-				found_existing_fse = current_entry; // Found a match by DosType
-				break; // Process this first match
-			}
-		}
+		struct FileSysEntry *found_existing_fse = lookup_entry(fsr, dostype);
 
 		if (found_existing_fse) {
 			// An entry with the same DosType was found
@@ -726,24 +726,33 @@ static struct FileSysEntry *FSHDProcess(struct FileSysHeaderBlock *fshb, ULONG d
 	return result_fse;
 }
 
-// Add new FileSysEntry to FileSystem.resource or free it if filesystem load failed.
-static void FSHDAdd(struct FileSysEntry *fse, struct MountData *md)
+/* Publish a complete segment list or release the private candidate. */
+static struct FileSysEntry *FSHDAdd(struct FileSysEntry *fse, struct MountData *md)
 {
 	struct ExecBase *SysBase = md->SysBase;
+	struct FileSysEntry *existing = NULL;
 	if (fse->fse_SegList) {
 		Forbid();
 		struct FileSysResource *fsr = OpenResource(FSRNAME);
 		if (fsr) {
-			AddHead(&fsr->fsr_FileSysEntries, &fse->fse_Node);
-			dbg("FileSysEntry %p added to FileSystem.resource, dostype %08"PRIx32"\n", fse, fse->fse_DosType);
-			fse = NULL;
+			existing = lookup_entry(fsr, fse->fse_DosType);
+			if (!existing || existing->fse_Version < fse->fse_Version) {
+				AddHead(&fsr->fsr_FileSysEntries, &fse->fse_Node);
+				Permit();
+				return fse;
+			}
 		}
 		Permit();
 	}
-	if (fse) {
-		dbg("FileSysEntry %p freed, dostype %08"PRIx32"\n", fse, fse->fse_DosType);
-		FreeMem(fse, sizeof(struct FileSysEntry));
+
+	BPTR link = fse->fse_SegList;
+	while (link) {
+		ULONG *segment = BADDR(link);
+		link = *segment;
+		FreeMem(segment - 1, segment[-1]);
 	}
+	FreeMem(fse, sizeof(*fse) + strlen((const char *)(fse + 1)) + 1);
+	return existing;
 }
 
 /* Stop at the end marker, a repeated block, or the traversal budget. */
@@ -777,10 +786,11 @@ static struct FileSysEntry *ParseFSHD(UBYTE *buf, ULONG block, ULONG dostype, st
 				md->lsegblock = fshb->fhb_SegListBlocks;
 				md->lsegbuf = (void *)(buf + md->blocksize);
 				md->lseglongs = 0;
+				md->lseghasword = FALSE;
 				APTR seg = fsrelocate(md);
 				fse->fse_SegList = MKBADDR(seg);
 				// Add to FileSystem.resource if succeeded, delete entry if failure.
-				FSHDAdd(fse, md);
+				fse = FSHDAdd(fse, md);
 			}
 			break;
 		}
