@@ -159,7 +159,10 @@ static BYTE unitIsAtapi(struct IOStdReq *req) {
   req->io_Length  = sizeof(geo);
   req->io_Data    = &geo;
 
-  if ((error = DoIO((struct IORequest *)req)) == 0) {
+  error = DoIO((struct IORequest *)req);
+  req->io_Data = NULL;
+
+  if (error == 0) {
     return (geo.dg_Flags & DGF_REMOVABLE || geo.dg_DeviceType != DG_DIRECT_ACCESS);
   } else {
     printf("TD_GETGEOMETRY IO Error: %d\n", error);
