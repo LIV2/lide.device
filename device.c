@@ -178,7 +178,6 @@ static void sleep(ULONG seconds, ULONG microseconds) {
     }
 }
 
-#if CDBOOT
 /**
  * FindCDFS
  *
@@ -199,7 +198,6 @@ static BOOL FindCDFS() {
 
     return FALSE;
 }
-#endif
 
 /**
  * ioreq_is_valid
@@ -1087,9 +1085,7 @@ static struct Library * init(BPTR seg_list asm("a0"), ULONG cookie asm("d0"), BP
                                                                 sizeof(struct DeviceBase), // Library data size
                                                                 seg_list);                 // Segment list
 
-#if CDBOOT
     CDBoot = (cookie == 'BOOT' && cdfs_seg != 0) || FindCDFS();
-#endif
 
     struct LoadFSCtx ctx = {
         .SysBase     = SysBase,
