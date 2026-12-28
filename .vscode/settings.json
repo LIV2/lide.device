@@ -7,6 +7,7 @@
         "*.asm": "m68k"
     },
     "C_Cpp.errorSquiggles": "enabled",
+    "C_Cpp.markdownInComments": "enabled",
     "m68k.includePaths": [
         "/opt/amiga/m68k-amigaos/ndk-include"
     ],

@@ -4,10 +4,12 @@
             "name": "Linux",
             "includePath": [
                 "${workspaceFolder}/**",
+                "/opt/amiga/m68k-amigaos/IntelliSense/include",
                 "/opt/amiga/m68k-amigaos/ndk-include"
             ],
             "defines": [
-                "CDBOOT=1"
+                "CDBOOT=1",
+                "_NO_INLINE"
             ],
             "compilerPath": "/opt/amiga/bin/m68k-amigaos-gcc",
             "cStandard": "gnu99",
