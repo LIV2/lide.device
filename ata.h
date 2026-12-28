@@ -6,6 +6,7 @@
 #define _ATA_H
 
 #include <stdbool.h>
+#include "boards.h"
 #include "device.h"
 #include "scsi.h"
 #include <exec/types.h>
@@ -15,44 +16,18 @@
 #error "MAX_TRANSFER_SECTORS cannot be larger than 256"
 #endif
 
-#if defined(TF_IDE)
-
-// Legacy TerribleFire IDE window; TF4060 uses its configured board address.
-#define BOARD_BASE 0xDA4000
-#define CHANNEL_0  0x0000
-#define CHANNEL_1  0x1000
-#define IDE_CSMASK 0x0000
-#define NEXT_REG   0x4
-
-#elif defined(SIMPLE_IDE)
-
-#define BOARD_BASE 0xEF0000
-#define CHANNEL_0  0x2000
-#define CHANNEL_1  0x1000
-#define IDE_CSMASK 0x0000
-#define NEXT_REG   0x4
-
-#else
-
-#define CHANNEL_0  0x1000
-#define CHANNEL_1  0x2000
-#define IDE_CSMASK 0x0000
-#define NEXT_REG   0x200
-
-#endif
-
 // BYTE Offsets
-#define ata_reg_data         0*NEXT_REG + IDE_CSMASK
-#define ata_reg_error        1*NEXT_REG + IDE_CSMASK
-#define ata_reg_features     1*NEXT_REG + IDE_CSMASK
-#define ata_reg_sectorCount  2*NEXT_REG + IDE_CSMASK
-#define ata_reg_lbaLow       3*NEXT_REG + IDE_CSMASK
-#define ata_reg_lbaMid       4*NEXT_REG + IDE_CSMASK
-#define ata_reg_lbaHigh      5*NEXT_REG + IDE_CSMASK
-#define ata_reg_devHead      6*NEXT_REG + IDE_CSMASK
-#define ata_reg_status       7*NEXT_REG + IDE_CSMASK
-#define ata_reg_command      7*NEXT_REG + IDE_CSMASK
-#define ata_reg_altStatus    6*NEXT_REG + IDE_CSMASK
+#define ata_reg_data         0*NEXT_REG
+#define ata_reg_error        1*NEXT_REG
+#define ata_reg_features     1*NEXT_REG
+#define ata_reg_sectorCount  2*NEXT_REG
+#define ata_reg_lbaLow       3*NEXT_REG
+#define ata_reg_lbaMid       4*NEXT_REG
+#define ata_reg_lbaHigh      5*NEXT_REG
+#define ata_reg_devHead      6*NEXT_REG
+#define ata_reg_status       7*NEXT_REG
+#define ata_reg_command      7*NEXT_REG
+#define ata_reg_altStatus    6*NEXT_REG
 
 #define drv_sel_secondary (1<<4)
 
@@ -106,6 +81,21 @@
 enum xfer_dir {
     READ,
     WRITE
+};
+
+/**
+ * Drive struct
+ *
+*/
+struct Drive {
+    volatile UWORD data[NEXT_REG/2];
+    volatile UBYTE error_features[NEXT_REG];
+    volatile UBYTE sectorCount[NEXT_REG];
+    volatile UBYTE lbaLow[NEXT_REG];
+    volatile UBYTE lbaMid[NEXT_REG];
+    volatile UBYTE lbaHigh[NEXT_REG];
+    volatile UBYTE devHead[NEXT_REG];
+    volatile UBYTE status_command[NEXT_REG];
 };
 
 #define ATA_DRQ_WAIT_LOOP_US 1000

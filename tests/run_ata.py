@@ -21,13 +21,13 @@ def function(filename, name):
     assert match, name
     end = source.index("\n}", match.end()) + 2
     body = source[match.start():end]
-    body = re.sub(r"\*unit->drive.status_command = ([^;]+);",
+    body = re.sub(r"\*unit->drive->status_command = ([^;]+);",
                   r"issue_command(\1);", body)
-    body = re.sub(r"\*(unit->drive\.(?:error_features|sectorCount|lbaLow|lbaMid"
+    body = re.sub(r"\*(unit->drive->(?:error_features|sectorCount|lbaLow|lbaMid"
                   r"|lbaHigh))\s*=(?!=)\s*([^;]+);",
                   r"write_register(\1, \2);", body)
-    body = body.replace("*unit->drive.status_command", "read_status()")
-    body = body.replace("*unit->drive.alt_status", "read_status()")
+    body = body.replace("*unit->drive->status_command", "read_status()")
+    body = body.replace("*unit->alt_status", "read_status()")
     line = source.count("\n", 0, match.start()) + 1
     return f'#line {line} "{filename}"\n{body}\n'
 
@@ -79,14 +79,16 @@ struct timerequest { int unused; };
 struct TFController { UBYTE timing[2], maxTiming[2], caps; };
 struct IOTask { struct timerequest *tr; struct TFController tf; };
 typedef void (*ata_xfer_func)(void *, void *);
+struct Drive {
+    volatile UWORD *data;
+    volatile UBYTE *devHead, *sectorCount, *lbaLow, *lbaMid, *lbaHigh;
+    volatile UBYTE *error_features, *status_command;
+};
 struct IDEUnit {
     struct ExecBase *SysBase;
     struct IOTask *itask;
-    struct {
-        volatile UWORD *data;
-        volatile UBYTE *devHead, *sectorCount, *lbaLow, *lbaMid, *lbaHigh;
-        volatile UBYTE *error_features;
-    } drive;
+    struct Drive *drive;
+    volatile UBYTE *alt_status;
     volatile UBYTE *shadowDevHead;
     struct { bool primary, lba48, xferMultiple; } flags;
     UBYTE multipleCount;
@@ -203,10 +205,10 @@ int main(void) {
     struct timerequest timer={0};
     struct IOTask task={.tr=&timer};
     UWORD mmio[256], buffer[257*256];
-    struct IDEUnit unit={.itask=&task,
-        .drive={.data=mmio, .devHead=&device_head, .sectorCount=&sector_count,
-            .lbaLow=&lba_low, .lbaMid=&lba_mid, .lbaHigh=&lba_high,
-            .error_features=&features}, .shadowDevHead=&shadow_head,
+    struct Drive drive={.data=mmio, .devHead=&device_head, .sectorCount=&sector_count,
+        .lbaLow=&lba_low, .lbaMid=&lba_mid, .lbaHigh=&lba_high,
+        .error_features=&features};
+    struct IDEUnit unit={.itask=&task, .drive=&drive, .shadowDevHead=&shadow_head,
         .flags.primary=true, .multipleCount=1, .blockSize=512, .xferMethod=word_move,
         .write_fast=transfer_sector, .write_unaligned=transfer_sector,
         .read_fast=transfer_sector, .read_unaligned=transfer_sector,

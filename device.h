@@ -9,32 +9,9 @@
 #include <exec/semaphores.h>
 #include <devices/scsidisk.h>
 #include <stdbool.h>
-#define OAHR_MANUF_ID 5194
-#define BSC_MANUF_ID  2092
-#define A1K_MANUF_ID  2588
-
-#define RIPPLE_PROD_ID 7
+#include "boards.h"
 
 #define MAX_UNITS 4
-
-#if AMIGAPCI
-#define BOARD_BASE 0xDB0000
-#define FAKE_CONFIGDEV 1
-#endif
-
-#ifdef SIMPLE_IDE
-#define NO_AUTOCONFIG 1
-#endif
-
-#ifdef TF_IDE
-#include "tfide.h"
-#define NO_AUTOCONFIG 1
-#define ATA_CHANNELS  1
-#endif
-
-#ifdef NO_AUTOCONFIG
-#define FAKE_CONFIGDEV 1
-#endif
 
 // VSCode C/C++ extension doesn't like the asm("<reg>") syntax
 #ifdef __INTELLISENSE__
@@ -50,27 +27,12 @@ enum xfer {
 
 typedef void (*ata_xfer_func)(void * asm("a0"), void * asm("a1"));
 
-/**
- * Drive struct
- *
-*/
-struct Drive {
-    volatile UWORD *data;
-    volatile UBYTE *error_features;
-    volatile UBYTE *sectorCount;
-    volatile UBYTE *lbaLow;
-    volatile UBYTE *lbaMid;
-    volatile UBYTE *lbaHigh;
-    volatile UBYTE *devHead;
-    volatile UBYTE *status_command;
-    volatile UBYTE *alt_status;
-};
-
 struct IDEUnit {
     struct MinNode mn_Node;
     struct ExecBase *SysBase;
     struct IOTask *itask;
-    struct Drive drive;
+    struct Drive *drive;
+    volatile UBYTE *alt_status;
     BYTE  (*write_taskfile)(struct IDEUnit *, UBYTE, uint64_t, UBYTE, UBYTE);
     enum  xfer xferMethod;
     ata_xfer_func read_fast;
