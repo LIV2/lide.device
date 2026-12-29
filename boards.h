@@ -26,6 +26,19 @@
 #define CHANNEL_1  0x1000
 #define NEXT_REG   0x4
 
+#elif defined(MB_IDE)
+#include "mbide.h"
+#define NO_AUTOCONFIG 1
+#define ATA_CHANNELS  1
+#define LIDE_IS_SCSI  1
+// Exec keeps the resident with the highest version, this needs to beat the scsi.device in Kickstart
+#define RESIDENT_VERSION 100
+// A600/A1200, mb_ide_init() returns the actual base address
+#define BOARD_BASE GAYLE_IDE_BASE
+#define CHANNEL_0  0x0000
+#define CHANNEL_1  0x1000
+#define NEXT_REG   0x4
+
 #elif defined(SIMPLE_IDE)
 #define NO_AUTOCONFIG 1
 #define BOARD_BASE 0xEF0000

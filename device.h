@@ -134,6 +134,10 @@ struct LoadFSCtx {
 #define DEVICE_REVISION 0
 #endif
 
+#ifndef RESIDENT_VERSION
+#define RESIDENT_VERSION DEVICE_VERSION
+#endif
+
 #define DEVICE_PRIORITY 10
 
 /**

@@ -35,6 +35,7 @@
 #define ata_flag_ready (1<<6)
 #define ata_flag_df    (1<<5)
 #define ata_flag_drq   (1<<3)
+#define ata_flag_index (1<<1)
 #define ata_flag_error (1<<0)
 
 #define ata_err_flag_aborted (1<<2)

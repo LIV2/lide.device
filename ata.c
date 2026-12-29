@@ -267,6 +267,9 @@ void ata_set_xfer(struct IDEUnit *unit, enum xfer method) {
                  (unit->itask->tf.caps & TF_CAP_READ) &&
                  unit->SysBase->LibNode.lib_Version >= 37;
     if (!mover && method != longword_move) method = word_move;
+#elif defined(MB_IDE)
+    // Kickstart only uses word accesses, and longword writes to Gayle have been reported to hang the A1200
+    method = word_move;
 #endif
     switch (method) {
 #ifdef TF_IDE
@@ -328,13 +331,16 @@ bool ata_init_unit(struct IDEUnit *unit, void *base) {
 
     *unit->shadowDevHead = *unit->drive->devHead = (unit->flags.primary) ? 0xE0 : 0xF0; // Select drive
 
-#ifdef TF_IDE
+#if defined(TF_IDE) || defined(MB_IDE)
     unit->alt_status = (UBYTE*) (base + CHANNEL_1 + ata_reg_altStatus);
     *unit->alt_status = nIEN; // Disable interrupts
 #endif
 
     ata_set_xfer(unit,longword_movem);
 
+#ifdef MB_IDE
+    dev_found = mb_ide_probe(unit);
+#else
     for (int i=0; i<(8*NEXT_REG); i+=NEXT_REG) {
         // Check if the bus is floating (D7/6 pulled-up with resistors)
         if ((i != ata_reg_devHead) && (*((volatile UBYTE *)base + i) & 0xC0) != 0xC0) {
@@ -343,6 +349,7 @@ bool ata_init_unit(struct IDEUnit *unit, void *base) {
             break;
         }
     }
+#endif
 
     if (dev_found == false || !ata_wait_not_busy(unit,ATA_BSY_WAIT_COUNT)) {
         return false;

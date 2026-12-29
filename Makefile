@@ -52,6 +52,7 @@ all:	$(BUILDDIR)/$(PROJECT) \
 		$(ROM) \
 		$(BUILDDIR)/AIDE-$(PROJECT) \
 		$(BUILDDIR)/TF-$(PROJECT) \
+		$(BUILDDIR)/MB-$(PROJECT) \
 		$(BUILDDIR)/amigapci-$(PROJECT) \
 		$(BUILDDIR)/amigapci-lide.rom \
 		$(BUILDDIR)/lide-N2630-high.rom \
@@ -61,6 +62,7 @@ all:	$(BUILDDIR)/$(PROJECT) \
 test:
 	python3 tests/run_ata.py
 	python3 tests/run_tfide.py
+	python3 tests/run_mbide.py
 
 OBJDIR = obj/$(TARGET)
 
@@ -68,6 +70,10 @@ SRCS = device.c ata.c atapi.c scsi.c iotask.c lide_alib.c 3rdparty/mounter/mount
 
 ifdef TF_IDE
 SRCS+= tfide.c
+endif
+
+ifdef MB_IDE
+SRCS+= mbide.c
 endif
 
 OBJ = $(addprefix $(OBJDIR)/,$(notdir $(SRCS:%c=%o)))
@@ -87,6 +93,11 @@ endif
 
 ifdef TF_IDE
 CFLAGS+= -DTF_IDE=1
+ASMOBJ+=$(OBJDIR)/bootblock.o
+endif
+
+ifdef MB_IDE
+CFLAGS+= -DMB_IDE=1
 ASMOBJ+=$(OBJDIR)/bootblock.o
 endif
 
@@ -115,6 +126,10 @@ $(BUILDDIR)/AIDE-lide.device: $(SRCS)
 $(BUILDDIR)/TF-lide.device: $(SRCS) tfide.c
 	@printf "${WHITE}#### Building $@ ####${NC}\n"
 	@${MAKE} TARGET=TF-lide.device TF_IDE=1 build
+
+$(BUILDDIR)/MB-lide.device: $(SRCS) mbide.c
+	@printf "${WHITE}#### Building $@ ####${NC}\n"
+	@${MAKE} TARGET=MB-lide.device MB_IDE=1 build
 
 $(OBJDIR)/%.o: %.c
 	@mkdir -p $(OBJDIR)
@@ -194,7 +209,7 @@ $(BUILDDIR)/$(DISK): $(ROM) $(BUILDDIR)/lide.device $(BUILDDIR)/AIDE-lide.device
 	                            write $(BUILDDIR)/AIDE-lide.device AIDE-lide.device
 	@printf "Done.\n"
 
-$(BUILDDIR)/lide-update.lha: lideflash/lideflash $(ROM) build/lide-atbus.rom build/lide-N2630-high.rom build/lide-N2630-low.rom lidetool/lidetool $(BUILDDIR)/lide.device $(BUILDDIR)/AIDE-lide.device $(BUILDDIR)/amigapci-lide.device $(BUILDDIR)/TF-lide.device
+$(BUILDDIR)/lide-update.lha: lideflash/lideflash $(ROM) build/lide-atbus.rom build/lide-N2630-high.rom build/lide-N2630-low.rom lidetool/lidetool $(BUILDDIR)/lide.device $(BUILDDIR)/AIDE-lide.device $(BUILDDIR)/amigapci-lide.device $(BUILDDIR)/TF-lide.device $(BUILDDIR)/MB-lide.device
 	@mkdir -p $(BUILDDIR)/lha/Expansion
 	cp $^ $(BUILDDIR)/lha
 	cp -r dist/* $(BUILDDIR)/lha
