@@ -8,6 +8,7 @@
     * [AIDE-boot.adf](#aide-bootadf)
     * [ROM images](#rom-images)
 * [TerribleFire TF1260/TF4060 (Experimental)](#terriblefire-tf1260tf4060-experimental)
+* [A600/A1200/A4000 motherboard IDE (Experimental)](#a600a1200a4000-motherboard-ide-experimental)
 * [Boot from CDROM](#boot-from-cdrom)
     * [Loading ODFileSystem from Board ROM](#loading-odfilesystem-from-board-rom)
 * [Large drive (>4GB) support](#large-drive-4gb-support)
@@ -43,6 +44,7 @@ lide.device supports the following devices:
 * [AIDE](https://gitlab.com/MHeinrichs/AIDE)
 * AT-Bus 2008 and clones
 * TerribleFire TF1260/TF4060 **([Experimental](#terriblefire-tf1260tf4060-experimental))**
+* A600, A1200 and A4000 motherboard IDE **([Experimental](#a600a1200a4000-motherboard-ide-experimental))**
 
 This list is not exhaustive, lide may also support other devices that implement the same IDE interface as Matzes TKs  
 Let me know if there's something that should be added to this list!
@@ -98,6 +100,21 @@ Use `lidetool -u 0 -m 2` to select CPU word copies, or `-m 3` to enable
 the TF4060 read mover where supported. Add `-d <device>` when using a
 device name other than `lide.device`. Host timing can be reduced separately
 with `-P 3`.
+
+## A600/A1200/A4000 motherboard IDE (Experimental)
+**Support for the motherboard IDE port is experimental and has only been tested in an emulator, make sure you have a backup of your data before using it.**
+
+The driver for these machines is `MB-lide.device`, it replaces the `scsi.device` in Kickstart and can be loaded from disk with `LoadModule` or added to a custom Kickstart.  
+`MB-lide.device` is available under [releases](https://github.com/LIV2/lide.device/releases) and is also included in lide-update.lha
+
+**Only use this on an A600, A1200 or A4000.** On other machines it will not attach, but it will still replace the `scsi.device` in Kickstart. On an A3000 this would disable the onboard SCSI.
+
+Differences from the other supported boards:
+* The device is named `scsi.device`, add `-d scsi.device` when using `lidetool`
+* `Version scsi.device` reports version 100, this is so that Kickstart picks it over its own `scsi.device`
+* The driver will not attach if the `scsi.device` in Kickstart is active, as both would be using the same port. This means it can't be loaded after booting with tools other than `LoadModule`
+* The data port only uses word accesses (`word_move`), this can't be changed with `lidetool`
+* The second port on 4-device adapters is not supported
 
 ## Drive diagnostics
 

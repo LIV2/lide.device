@@ -52,7 +52,7 @@ static const struct Resident romTag = {
     .rt_MatchTag  = (APTR)&romTag,
     .rt_EndSkip   = (APTR)&endskip,
     .rt_Flags     = RTF_COLDSTART,
-    .rt_Version   = DEVICE_VERSION,
+    .rt_Version   = RESIDENT_VERSION,
     .rt_Type      = NT_DEVICE,
     .rt_Pri       = DEVICE_PRIORITY,
     .rt_Name      = (APTR)&device_name,
@@ -412,6 +412,16 @@ struct Library * init_device(struct ExecBase *SysBase asm("a6"), BPTR seg_list a
             return NULL;
         }
 #endif
+#ifdef MB_IDE
+        APTR mbBase;
+        struct Resident *rt = FindResident(device_name);
+
+        // If Kickstart's scsi.device wasn't replaced by this driver then it owns the port
+        if ((rt != NULL && rt != &romTag) || !(mbBase = mb_ide_init(SysBase))) {
+            Cleanup(dev);
+            return NULL;
+        }
+#endif
         if ((cd = CreateFakeConfigDev(SysBase,ExpansionBase)) == NULL) {
             Info("Failed to create fake configdev\n");
             Cleanup(dev);
@@ -430,6 +440,9 @@ struct Library * init_device(struct ExecBase *SysBase asm("a6"), BPTR seg_list a
 #ifdef TF_IDE
         cd->cd_BoardAddr = (APTR)tf.ide;
         cd->cd_BoardSize = 0xc000;
+#elif defined(MB_IDE)
+        cd->cd_BoardAddr = mbBase;
+        cd->cd_BoardSize = 0x2000;
 #else
         cd->cd_BoardAddr = (APTR)BOARD_BASE;
         cd->cd_BoardSize = 0x1000;

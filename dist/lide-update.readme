@@ -37,6 +37,7 @@ Supported hardware
 * AIDE/SimpleIDE
 * AT-Bus 2008 and clones
 * TerribleFire TF1260/TF4060 (Experimental)
+* A600, A1200 and A4000 motherboard IDE (Experimental)
 
 This list is not exhaustive, lide may also support other devices that implement the same IDE interface as Matzes TKs
 Let me know if there's something that should be added to this list!
@@ -53,6 +54,16 @@ Differences from the other supported boards:
 * The data port only supports word accesses so the word_move transfer method is used, lidetool will report this as the active transfer method
 * PIO mode 3/4 is selected if the drive supports it
 * Reads and writes wait on the drive interrupt rather than polling
+
+===============================================
+A600/A1200/A4000 motherboard IDE (Experimental)
+===============================================
+Support for the motherboard IDE port is experimental and has only been tested in an emulator, make sure you have a backup of your data before using it.
+
+The driver for these machines is MB-lide.device which is included in this archive.
+It replaces the scsi.device in Kickstart and must be loaded with LoadModule or added to a custom kickstart.
+
+Only use this on an A600, A1200 or A4000. On other machines it will not attach, but it will still replace the scsi.device in Kickstart. On an A3000 this would disable the onboard SCSI.
 
 ===============
 Boot from CDROM
