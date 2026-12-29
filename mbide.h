@@ -18,8 +18,10 @@
 #define RAMSEY_07       0x0F
 
 #define CUSTOM_BASE     0xDFF000
+#define CUSTOM_NOOP     0xDFF1FE
 #define LISA_ID         0xF8
 
+#define RAMSEY_TRIES        4
 #define MB_PROBE_TRIES      3
 #define MB_PROBE_DELAY_US   10000
 #define MB_PROBE_BUSY_S     10

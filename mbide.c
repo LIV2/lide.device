@@ -24,7 +24,16 @@ static bool is_a4000() {
 
     if ((custom->deniseid & 0xFF) != LISA_ID) return false;
 
-    UBYTE ramsey = *(volatile UBYTE *)RAMSEY_VERSION;
+    // The A1200 has nothing here and could return whatever was last on the bus
+    // Leave a different value there before each read, only a real Ramsey will return the same thing every time
+    UBYTE ramsey = 0;
+
+    for (int i=0; i<RAMSEY_TRIES; i++) {
+        *(volatile UWORD *)CUSTOM_NOOP = i * 0x5555;
+        UBYTE version = *(volatile UBYTE *)RAMSEY_VERSION;
+        if (i > 0 && version != ramsey) return false;
+        ramsey = version;
+    }
 
     return (ramsey == RAMSEY_04 || ramsey == RAMSEY_07);
 }
@@ -122,7 +131,9 @@ APTR mb_ide_init(struct ExecBase *SysBase) {
  * It will tend to return whatever was last on the bus though, so put different values there
  * and check that they don't leak into the status register and do stick in the taskfile.
  *
- * A drive that is still spinning up is given up to MB_PROBE_BUSY_S to become ready
+ * A drive that is still spinning up is given up to MB_PROBE_BUSY_S to become ready.
+ * The other registers can't be trusted while it's busy, so any stable busy status is taken to be a drive.
+ * This means that an empty port which happens to look busy will have to wait for the timeout
  *
  * @param unit Pointer to an IDEUnit struct, the drive must already be selected
  * @returns true if a drive responds
@@ -139,12 +150,11 @@ bool mb_ide_probe(struct IDEUnit *unit) {
         status = *unit->drive->status_command;
         *unit->drive->lbaLow = 0xAA;
 
-        // D7/6 both set means that the bus is floating
-        if ((status & 0xC0) != 0xC0 && status == *unit->drive->status_command) {
-            if (status & ata_flag_busy) {
-                // A busy drive returns the status from every register. Ignore the index bit, it can change at any time
-                if (((status ^ *unit->drive->lbaMid) & ~ata_flag_index) == 0) continue;
-            } else if (*unit->drive->sectorCount == 0x55 && *unit->drive->lbaLow == 0xAA) {
+        // Ignore the index bit, it can change at any time
+        if (status != 0xFF && ((status ^ *unit->drive->status_command) & ~ata_flag_index) == 0) {
+            if (status & ata_flag_busy) continue;
+
+            if (*unit->drive->sectorCount == 0x55 && *unit->drive->lbaLow == 0xAA) {
                 return true;
             }
         }
