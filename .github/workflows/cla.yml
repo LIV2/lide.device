@@ -1,0 +1,48 @@
+name: CLA check
+
+permissions: {}
+
+# Kept separate from the test and build workflow so that ticking the
+# checkbox in the PR description re-runs only this check.
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  cla:
+    name: CLA accepted
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check CLA acceptance
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          python3 - <<'EOF'
+          import os, re, sys
+
+          body = os.environ.get("PR_BODY", "")
+          body = re.sub(r"<!--.*?(-->|$)", "", body, flags=re.S)
+
+          # Matches the checkbox in .github/PULL_REQUEST_TEMPLATE.md.
+          # Any link target is accepted, since contributors often rewrite it.
+          pattern = re.compile(
+              r"^[ \t]*[-*+][ \t]+\[[xX]\][ \t]+"
+              r"I have read (?:\[CONTRIBUTING\.md\]\([^)\s]*\)|CONTRIBUTING\.md)"
+              r" and agree to the Contributor License Agreement described there\.?[ \t\r]*$",
+              re.M | re.I,
+          )
+
+          if not pattern.search(body):
+              print("::error title=CLA not accepted::Tick the Contributor License Agreement "
+                    "checkbox in the pull request description.")
+              print("Add this line to the pull request description to accept the CLA:\n")
+              print("- [x] I have read [CONTRIBUTING.md](../CONTRIBUTING.md) "
+                    "and agree to the Contributor License Agreement described there.")
+              sys.exit(1)
+
+          print("CLA accepted.")
+          EOF

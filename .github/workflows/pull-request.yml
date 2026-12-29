@@ -1,0 +1,30 @@
+name: Test and build
+
+permissions:
+  contents: read
+
+on:
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  test_and_build:
+    runs-on: ubuntu-latest
+    container: liv2/amiga-gcc
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Test
+        run: |
+          git config --global --add safe.directory "*"
+          make test
+
+      - name: Build
+        run: make GIT_REF_NAME=pr-${{ github.event.number }} all lha

@@ -19,7 +19,7 @@ Building this project requires an m68k-amigaos cross-compilation toolchain and a
 * [Amitools](https://github.com/cnvogelg/amitools) — provides `xdftool` for building the update ADF
 * `lha`, `romtool`, `srec_cat` — used to package ROM images and archives
 
-Rather than installing all of this yourself, you can use the `liv2/amiga-gcc:latest` Docker image, which already has the full toolchain set up. This is also the image used by this project's CI (see [`.github/workflows/release.yml`](.github/workflows/release.yml) and [`.github/workflows/coverity.yml`](.github/workflows/coverity.yml)), so building locally with it closely matches what CI does.
+Rather than installing all of this yourself, you can use the `liv2/amiga-gcc:latest` Docker image, which already has the full toolchain set up. This is also the image used by this project's CI (see [`.github/workflows/release.yml`](.github/workflows/release.yml), [`.github/workflows/pull-request.yml`](.github/workflows/pull-request.yml), and [`.github/workflows/coverity.yml`](.github/workflows/coverity.yml)), so building locally with it closely matches what CI does.
 
 ## Quick start with Docker
 
