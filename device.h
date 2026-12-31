@@ -48,7 +48,6 @@ struct IDEUnit {
     UBYTE last_error[7];
     UWORD openCount;
     UWORD changeCount;
-    UWORD lastChangeCount;
     UWORD heads;
     UWORD sectorsPerTrack;
     UWORD blockSize;

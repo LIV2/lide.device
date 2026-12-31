@@ -344,7 +344,6 @@ static BYTE init_units(struct IOTask *itask) {
             unit->flags.primary           = ((i%2) == 1) ? false : true;
             unit->openCount               = 0;
             unit->changeCount             = 1;
-            unit->lastChangeCount         = 1;
             unit->deviceType              = DG_DIRECT_ACCESS;
             unit->flags.mediumPresent     = false;
             unit->flags.present           = false;
@@ -434,7 +433,7 @@ static void cleanup(struct IOTask *itask) {
 /**
  * diskchange_check
  *
- * Check for disk changes and send interrupts if necessary
+ * Check for disk changes, the atapi_test_unit_ready() will fire the change int if the media changes
  *
  * @param itask Pointer to the IO task
  */
@@ -442,7 +441,6 @@ static void diskchange_check(struct IOTask *itask) {
     Info("diskchange check...\n");
     struct ExecBase *SysBase = itask->SysBase;
     struct IDEUnit *unit;
-    struct IOStdReq *intreq = NULL;
 
     ObtainSemaphoreRead(&itask->dev->ulSem);
 
@@ -451,27 +449,7 @@ static void diskchange_check(struct IOTask *itask) {
         unit = (struct IDEUnit *)unit->mn_Node.mln_Succ)
     {
         if (unit->itask == itask && unit->flags.present && unit->flags.atapi) {
-
             atapi_test_unit_ready(unit,true);
-
-            if (unit->changeCount != unit->lastChangeCount) {
-                Forbid();
-                if (unit->changeInt != NULL)
-                    Cause((struct Interrupt *)unit->changeInt); // TD_REMOVE
-
-                for (intreq = (struct IOStdReq *)unit->changeInts.mlh_Head;
-                     intreq->io_Message.mn_Node.ln_Succ != NULL;
-                     intreq = (struct IOStdReq *)intreq->io_Message.mn_Node.ln_Succ) {
-
-                    if (intreq->io_Data) {
-                        Cause(intreq->io_Data);
-                    }
-                }
-                Permit();
-            }
-
-            unit->lastChangeCount = unit->changeCount;
-
         }
     }
 

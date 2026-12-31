@@ -1187,6 +1187,32 @@ BYTE atapi_check_wp(struct IDEUnit *unit) {
 }
 
 /**
+ * atapi_change_notify
+ *
+ * Send media change interrupts
+ *
+ * @param unit Pointer to an IDEUnit struct
+ */
+static void atapi_change_notify(struct IDEUnit *unit) {
+    struct ExecBase *SysBase = unit->SysBase;
+    struct IOStdReq *intreq = NULL;
+
+    Forbid();
+    if (unit->changeInt != NULL)
+        Cause((struct Interrupt *)unit->changeInt); // TD_REMOVE
+
+    for (intreq = (struct IOStdReq *)unit->changeInts.mlh_Head;
+            intreq->io_Message.mn_Node.ln_Succ != NULL;
+            intreq = (struct IOStdReq *)intreq->io_Message.mn_Node.ln_Succ) {
+
+        if (intreq->io_Data) {
+            Cause(intreq->io_Data);
+        }
+    }
+    Permit();
+}
+
+/**
  * atapi_reconcile_media
  *
  * Apply a definitive probe result to presence, geometry, and changeCount.
@@ -1200,9 +1226,11 @@ BYTE atapi_check_wp(struct IDEUnit *unit) {
  * @param media_changed A 06/28 unit attention was seen
  */
 static void atapi_reconcile_media(struct IDEUnit *unit, bool ready, bool media_changed) {
+    bool fire = false;
     // Important: If 06/28 sense indicated media_changed we need to bump changecount regardless of the previous state
     if (ready && (media_changed || !unit->flags.mediumPresent)) {
         if (atapi_get_capacity(unit) == 0) {
+            fire = true;
             unit->changeCount++;
             unit->flags.mediumPresent = true;
         } else {
@@ -1211,6 +1239,7 @@ static void atapi_reconcile_media(struct IDEUnit *unit, bool ready, bool media_c
     }
     
     if (!ready && unit->flags.mediumPresent == true) {
+        fire = true;
         unit->changeCount++;
         unit->flags.mediumPresent = false;
         unit->logicalSectors  = 0;
@@ -1220,6 +1249,8 @@ static void atapi_reconcile_media(struct IDEUnit *unit, bool ready, bool media_c
         unit->heads           = 0;
         unit->sectorsPerTrack = 0;
     }
+
+    if (fire) atapi_change_notify(unit);
 }
 
 /**
